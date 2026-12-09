@@ -2,6 +2,9 @@
 
 A local-first CLI and offline multi-sport dashboard for downloading, storing, and analysing your Garmin Connect data. Everything lives on your machine as plain JSON — no cloud server, no database, and zero network requests inside the generated dashboard.
 
+> [!WARNING]
+> **All code in this repository is 100% AI-generated.** No line was written by hand. It has an automated test suite and has been used on real Garmin data, but it has not been reviewed line by line by a human. Read the code before relying on it, and expect rough edges.
+
 ## ✨ Features
 
 - 🏃 **Multi-Sport Offline Dashboard** — Filter across all sports or drill into specific disciplines (`Running`, `Cycling` → `Gravel Cycling`, `Road Biking`, `Mountain Biking`, `Hiking`, `Skiing`, `Strength`, `Swimming`, and more) inside one self-contained HTML file.
@@ -44,7 +47,7 @@ Log in, download daily health metrics and activities across all sports, prepare 
 garminpy init --open
 ```
 
-By default, `garminpy init` prompts you interactively for date range, metrics, sports, and overwrite confirmations. Cached past days and activities are skipped automatically unless you pass `--force`.
+By default, `garminpy init` defaults to the last 30 days, shows an estimated API request count before downloading, and prompts you interactively for date range, metrics, sports, and overwrite confirmations. Cached older days and activities are skipped automatically (the last 2 days and empty files are always re-fetched) unless you pass `--force`.
 
 For non-interactive / scripted runs:
 
@@ -111,7 +114,6 @@ See [docs/design/primitives.md](docs/design/primitives.md) for module contracts 
 
 ## ⚠️ Disclaimer
 
-- **Largely AI-generated codebase:** Most code in this repository was generated with AI coding assistants. It has an automated test suite and has been used on real Garmin data, but you should review the code before relying on it and expect occasional rough edges.
 - **Not affiliated with Garmin:** `garminpy` is an independent project and is not affiliated with or endorsed by Garmin.
 - **Unofficial API:** It relies on the unofficial [`garminconnect`](https://github.com/cyberjunky/python-garminconnect) library, which may break without notice and may conflict with Garmin's Terms of Service. Use it only with **your own account**, keep download rates moderate, and use it at your own risk.
 - **Not medical advice:** Fitness estimates, load ratios, benchmarks, coaching reports, and training plans are educational heuristics — consult a qualified healthcare or sports-medicine professional for injuries or health concerns.
