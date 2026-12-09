@@ -343,6 +343,114 @@ function evalBenchmark(val,cuts,higherIsBetter,targetIdx){
   var isBetter=higherIsBetter?(diff>=0):(diff<=0);
   return {tierIdx:idx,posPct:pos,targetIdx:ti,targetRef:targetRef,targetPosPct:targetPos,diff:diff,isBetter:isBetter};
 }
+function benchmarkCuts(key,age,sex,bm){
+  bm=bm||BENCHMARKS||{};
+  var ageFactor=(bm.masters_age_factors&&bm.masters_age_factors[age])||1.0;
+  var mets=bm.metrics||{};
+  if(mets[key]){
+    var m=mets[key];
+    if(m.by_sex&&m.by_sex[sex]&&m.by_sex[sex][age])return m.by_sex[sex][age];
+    if(Array.isArray(m.universal))return m.universal;
+    if(m.base_20_29&&m.base_20_29[sex])return m.base_20_29[sex].map(function(c){return Math.round(c/ageFactor);});
+  }
+  var cp=bm.cycling_power_profile;
+  if(cp&&cp.by_sex&&cp.by_sex[sex]&&cp.by_sex[sex][key]){
+    return cp.by_sex[sex][key].map(function(c){return +(c*ageFactor).toFixed(2);});
+  }
+  return null;
+}
+function benchmarkSnapshot(asOfDay,actsAll,actsScope,healthRows,opts){
+  opts=opts||{};
+  var bm=opts.bm||BENCHMARKS||{};
+  var age=opts.age||"30-39",sex=opts.sex||"male",peerIdx=opts.peerIdx==null?1:opts.peerIdx,weight=opts.weight||75;
+  var peakDays=opts.peakDays||60,healthDays=opts.healthDays||30,volDays=opts.volDays||28;
+  var vals={},evals={},meta={};
+  function dayOf(r){return isn(r._d)?r._d:day(r.date);}
+
+  var hWin=healthRows.filter(function(r){var d=dayOf(r);return d!==null&&d>asOfDay-healthDays&&d<=asOfDay;});
+  var aAllPeak=actsAll.filter(function(a){var d=dayOf(a);return d!==null&&d>asOfDay-peakDays&&d<=asOfDay;});
+  var aScopePeak=actsScope.filter(function(a){var d=dayOf(a);return d!==null&&d>asOfDay-peakDays&&d<=asOfDay;});
+  var aVol=actsAll.filter(function(a){var d=dayOf(a);return d!==null&&d>asOfDay-volDays&&d<=asOfDay;});
+
+  var vo2List=aScopePeak.filter(function(a){return isn(a.vo2max);});
+  if(!vo2List.length)vo2List=aAllPeak.filter(function(a){return isn(a.vo2max);});
+  if(vo2List.length){
+    var lv=vo2List[vo2List.length-1];
+    vals.vo2max=lv.vo2max;
+    meta.vo2max="Latest estimate on "+lv.date;
+  }
+
+  var rhrArr=hWin.map(function(r){return r.rhr_bpm;}).filter(isn);
+  if(rhrArr.length>=3){vals.rhr=median(rhrArr);meta.rhr=rhrArr.length+"-night median";}
+
+  var hrvArr=hWin.map(function(r){return r.hrv_last_night_ms;}).filter(isn);
+  if(hrvArr.length>=3){vals.hrv=median(hrvArr);meta.hrv=hrvArr.length+"-night median";}
+
+  var slpArr=hWin.map(function(r){return r.sleep_h;}).filter(isn);
+  if(slpArr.length>=3){vals.sleep_h=mean(slpArr);meta.sleep_h=slpArr.length+"-night mean";}
+
+  var hasAnyBefore=actsAll.some(function(a){var d=dayOf(a);return d!==null&&d<=asOfDay;});
+  if(hasAnyBefore){
+    var firstD=dayOf(actsAll[0]);
+    var effDays=Math.min(volDays,Math.max(7,asOfDay-firstD+1));
+    vals.weekly_hours=(sumOf(aVol.map(function(a){return a.duration_s;}))/3600)/(effDays/7);
+    meta.weekly_hours="Rolling "+Math.round(effDays)+"d average ("+aVol.length+" sessions)";
+  }
+
+  var runArr=aAllPeak.filter(function(a){return a.sport==="running"&&isn(a.pace_s_per_km)&&isn(a.distance_km)&&a.distance_km>=3;});
+  if(runArr.length){
+    vals.running_pace_s_per_km=median(runArr.map(function(a){return a.pace_s_per_km;}));
+    meta.running_pace_s_per_km="Median across "+runArr.length+" runs ≥3 km ("+peakDays+"d)";
+  }
+
+  var cycArr=aAllPeak.filter(function(a){return a.sport==="cycling";});
+  var cpWatts={};
+  if(cycArr.length&&weight>0){
+    var p5=maxOf(cycArr.map(function(a){return a.peak_power_5s_w;}));
+    var p1m=maxOf(cycArr.map(function(a){return a.peak_power_1m_w;}));
+    var p5m=maxOf(cycArr.map(function(a){return a.peak_power_5m_w;}));
+    var p20=maxOf(cycArr.map(function(a){return a.max_20min_power_w;}));
+    if(p5!==null){cpWatts["5s"]=p5;vals["5s"]=p5/weight;}
+    if(p1m!==null){cpWatts["1m"]=p1m;vals["1m"]=p1m/weight;}
+    if(p5m!==null){cpWatts["5m"]=p5m;vals["5m"]=p5m/weight;}
+    if(p20!==null){cpWatts.eftp=p20*0.95;vals.eftp=(p20*0.95)/weight;meta.eftp=fx(p20*0.95,0)+" W @ "+fx(weight,1)+" kg ("+peakDays+"d)";}
+  }
+
+  var mets=bm.metrics||{};
+  var compKeys=["vo2max","rhr","hrv","weekly_hours","sleep_h","running_pace_s_per_km","eftp"];
+  var compScores=[];
+  Object.keys(vals).forEach(function(k){
+    var cuts=benchmarkCuts(k,age,sex,bm);
+    if(!cuts)return;
+    var hib=mets[k]?(mets[k].higher_is_better!==false):true;
+    var ev=evalBenchmark(vals[k],cuts,hib,peerIdx);
+    if(ev){
+      evals[k]=ev;
+      if(compKeys.indexOf(k)>=0)compScores.push(ev.posPct);
+    }
+  });
+  return {
+    day:asOfDay,
+    date:dayStr(asOfDay),
+    values:vals,
+    evals:evals,
+    meta:meta,
+    cpWatts:cpWatts,
+    composite:compScores.length?mean(compScores):null
+  };
+}
+function benchmarkTimeline(fromDay,toDay,actsAll,actsScope,healthRows,opts){
+  opts=opts||{};
+  var step=opts.stepDays||7;
+  if(!isn(fromDay)||!isn(toDay)||fromDay>toDay)return [];
+  var aAll=actsAll.map(function(a){return Object.assign({_d:day(a.date)},a);});
+  var aScope=actsScope.map(function(a){return Object.assign({_d:day(a.date)},a);});
+  var hAll=healthRows.map(function(r){return Object.assign({_d:day(r.date)},r);});
+  var out=[],d;
+  for(d=fromDay;d<toDay;d+=step)out.push(benchmarkSnapshot(d,aAll,aScope,hAll,opts));
+  out.push(benchmarkSnapshot(toDay,aAll,aScope,hAll,opts));
+  return out;
+}
 
 /* ---------- state (sport, subtype, tab) ---------- */
 var TABS=[["overview","Overview"],["activities","Activities"],["trends","Trends"],["weekly","Weekly volume"],["health","Overnight health"],["benchmarks","Benchmarks"],["coach","Coach"]];
@@ -361,7 +469,11 @@ var benchAge=(function(){try{var s=localStorage.getItem("garminpy_bench_age");if
 var benchSex=(function(){try{var s=localStorage.getItem("garminpy_bench_sex");if(s==="male"||s==="female")return s;}catch(e){}return "male";})();
 var benchPeer=(function(){try{var s=localStorage.getItem("garminpy_bench_peer");if(s)return s;}catch(e){}return "average";})();
 var benchWeight=(function(){try{var s=Number(localStorage.getItem("garminpy_bench_wt"));if(isn(s)&&s>=35&&s<=180)return s;}catch(e){}return 75;})();
-var benchWin=(function(){try{var s=localStorage.getItem("garminpy_bench_win");if(s==="90"||s==="all")return s;}catch(e){}return "90";})();
+var benchFrom=(function(){try{return localStorage.getItem("garminpy_bench_from")||"";}catch(e){return "";}})();
+var benchTo=(function(){try{return localStorage.getItem("garminpy_bench_to")||"";}catch(e){return "";}})();
+var benchCompare=(function(){try{return localStorage.getItem("garminpy_bench_cmp")||"off";}catch(e){return "off";}})();
+var benchCompareDate=(function(){try{return localStorage.getItem("garminpy_bench_cmpd")||"";}catch(e){return "";}})();
+var benchChartMetric=(function(){try{return localStorage.getItem("garminpy_bench_cm")||"composite";}catch(e){return "composite";}})();
 
 (function initFromHash(){
   var raw=(location.hash||"").slice(1);
@@ -470,7 +582,8 @@ function chart(host,cfg){
       return;
     }
 
-    var W=800,H=cfg.h||260,L=56,R=(cfg.y2Label&&all.some(function(s){return s.axis===1;}))?56:16,T=cfg.yLabel||cfg.y2Label?24:10,Bm=26;
+    var hasBands=Array.isArray(cfg.bands)&&cfg.bands.length>0;
+    var W=800,H=cfg.h||260,L=56,R=(cfg.y2Label&&all.some(function(s){return s.axis===1;}))?56:(hasBands?68:16),T=cfg.yLabel||cfg.y2Label?24:10,Bm=26;
     var pw=W-L-R,ph=H-T-Bm;
     var xs=[];allWithData.forEach(function(s){s.pts.forEach(function(p){if(isn(p[1]))xs.push(p[0]);});});
     var hasBar=allWithData.some(function(s){return s.kind==="bar";});
@@ -478,6 +591,7 @@ function chart(host,cfg){
     if(hasBar){xd=[xd[0]-0.6,xd[1]+0.6];}else if(xd[0]===xd[1]){xd=[xd[0]-1,xd[1]+1];}
     var yd=[],y2d=[];
     [0,1].forEach(function(a){
+      if(a===0&&Array.isArray(cfg.yDomain)&&cfg.yDomain.length===2){yd.push(cfg.yDomain[0],cfg.yDomain[1]);return;}
       var v=[],bar=false;
       all.forEach(function(s){if((s.axis||0)===a){if(s.kind==="bar")bar=true;s.pts.forEach(function(p){v.push(p[1]);});}});
       (a?y2d:yd).push.apply(a?y2d:yd,domain(v,bar));
@@ -485,8 +599,25 @@ function chart(host,cfg){
     var hasAxis0=all.some(function(s){return (s.axis||0)===0;});
     var hasAxis1=all.some(function(s){return s.axis===1;});
     function X(x){return L+(x-xd[0])/(xd[1]-xd[0])*pw;}
-    function Y(y,a){var d=a?y2d:yd;return T+ph-(y-d[0])/(d[1]-d[0])*ph;}
-    var o='<svg viewBox="0 0 '+W+' '+H+'" role="img">';
+    function Y(y,a){
+      var d=a?y2d:yd;
+      var frac=(y-d[0])/(d[1]-d[0]);
+      return (a===0&&cfg.invertY)?(T+frac*ph):(T+ph-frac*ph);
+    }
+    var o='<svg viewBox="0 0 '+W+' '+H+'" role="img"'+(cfg.onClickX?' style="cursor:crosshair"':'')+'>';
+    if(hasBands&&hasAxis0){
+      var yMinD=Math.min(yd[0],yd[1]),yMaxD=Math.max(yd[0],yd[1]);
+      cfg.bands.forEach(function(b){
+        var b0=Math.max(yMinD,Math.min(yMaxD,b.y0)),b1=Math.max(yMinD,Math.min(yMaxD,b.y1));
+        if(Math.abs(b1-b0)<1e-9)return;
+        var py0=Y(b0,0),py1=Y(b1,0),topY=Math.min(py0,py1),bh=Math.abs(py1-py0);
+        if(bh<1)return;
+        o+='<rect x="'+L+'" y="'+topY.toFixed(1)+'" width="'+pw+'" height="'+bh.toFixed(1)+'" style="fill:var(--'+(b.color||'bar')+');opacity:.10"/>';
+        if(b.label&&bh>=11){
+          o+='<text class="band-lbl" x="'+(W-R+5)+'" y="'+(topY+bh/2+3.5).toFixed(1)+'">'+esc(b.label)+'</text>';
+        }
+      });
+    }
     if(hasAxis0){
       ticks(yd[0],yd[1],5).forEach(function(t){
         var y=Y(t,0);o+='<line class="grid" x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'"/><text x="'+(L-6)+'" y="'+(y+4)+'" text-anchor="end">'+esc((cfg.yFmt||fx)(t))+'</text>';
@@ -495,6 +626,12 @@ function chart(host,cfg){
       ticks(y2d[0],y2d[1],5).forEach(function(t){
         var y=Y(t,1);o+='<line class="grid" x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'"/>';
       });
+    }
+    if(cfg.refLine&&isn(cfg.refLine.y)&&hasAxis0){
+      var ry=Y(cfg.refLine.y,0);
+      if(ry>=T-2&&ry<=T+ph+2){
+        o+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+ry.toFixed(1)+'" y2="'+ry.toFixed(1)+'" style="stroke:var(--'+(cfg.refLine.color||'c5')+');stroke-width:1.4;stroke-dasharray:4 4;opacity:.85"/>';
+      }
     }
     if(cfg.y2Label&&hasAxis1)ticks(y2d[0],y2d[1],5).forEach(function(t){
       var y=Y(t,1);o+='<text x="'+(W-R+6)+'" y="'+(y+4)+'">'+esc((cfg.y2Fmt||fx)(t))+'</text>';
@@ -578,6 +715,15 @@ function chart(host,cfg){
     svg.addEventListener("mousemove",move);
     svg.addEventListener("touchmove",function(e){if(e.touches[0])move(e.touches[0]);},{passive:true});
     svg.addEventListener("mouseleave",function(){tip.style.display="none";xh.style.display="none";});
+    if(cfg.onClickX){
+      svg.addEventListener("click",function(ev){
+        var r=svg.getBoundingClientRect(),vx=(ev.clientX-r.left)/r.width*W;
+        if(vx<L-6||vx>W-R+6)return;
+        var rawX=xd[0]+(vx-L)/pw*(xd[1]-xd[0]);
+        var best=Math.max(snapLo,Math.min(snapHi,Math.round(rawX)));
+        cfg.onClickX(best);
+      });
+    }
   }
 
   function bindLegend(){

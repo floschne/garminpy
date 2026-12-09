@@ -119,9 +119,13 @@ select.sm,input[type=number].sm{background:var(--card);color:var(--fg);border:1p
 .bseg{height:100%;opacity:.82;transition:opacity .12s}
 .bseg:hover{opacity:1}
 .bseg.tgt{box-shadow:inset 0 0 0 2px var(--fg);opacity:1}
-.bpin{position:absolute;top:-5px;transform:translateX(-50%);width:4px;height:26px;background:var(--fg);border-radius:2px;box-shadow:0 0 0 2px var(--card);pointer-events:none}
-.bpin-lbl{position:absolute;top:-22px;transform:translateX(-50%);background:var(--fg);color:var(--bg);font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;white-space:nowrap;pointer-events:none}
-.btgt-mark{position:absolute;top:-2px;transform:translateX(-50%);width:0;height:20px;border-left:2px dashed var(--c5);pointer-events:none}
+.bpin{position:absolute;top:-5px;transform:translateX(-50%);width:4px;height:26px;background:var(--fg);border-radius:2px;box-shadow:0 0 0 2px var(--card);pointer-events:none;z-index:3}
+.bpin-lbl{position:absolute;top:-22px;transform:translateX(-50%);background:var(--fg);color:var(--bg);font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;white-space:nowrap;pointer-events:none;z-index:3}
+.bpin-prev{position:absolute;top:-4px;transform:translateX(-50%);width:3px;height:24px;background:var(--card);border:1.5px solid var(--fg);border-radius:2px;opacity:.72;pointer-events:none;z-index:2}
+.bpin-prev-lbl{position:absolute;top:-21px;transform:translateX(-50%);background:var(--card);color:var(--fg);border:1px solid var(--line);font-size:10px;font-weight:600;padding:0 5px;border-radius:999px;white-space:nowrap;pointer-events:none;z-index:2}
+.bprog{position:absolute;top:5px;height:6px;border-radius:3px;pointer-events:none;z-index:2;opacity:.85}
+.btgt-mark{position:absolute;top:-2px;transform:translateX(-50%);width:0;height:20px;border-left:2px dashed var(--c5);pointer-events:none;z-index:2}
+.band-lbl{font-size:10px;fill:var(--mute);font-weight:600}
 .blabs{display:grid;grid-template-columns:repeat(6,1fr);font-size:11px;color:var(--mute);margin-top:4px;text-align:center}
 .blabs span.on{color:var(--fg);font-weight:600}
 .bdelta{font-size:12.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--pill)}
