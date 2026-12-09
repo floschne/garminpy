@@ -875,7 +875,7 @@ views.health=function(h){
   renderHealthCard("h3","sleep_h","Sleep","h","c4","bar",function(v){return fx(v)+" h";});
 };
 
-/* ---------- Peer & Sportiness Benchmarks view (offline normative dataset) ---------- */
+/* ---------- Peer & Sportiness Benchmarks view (offline normative dataset + over-time trajectory) ---------- */
 views.benchmarks=function(h){
   var tiers=Array.isArray(BENCHMARKS.sportiness_tiers)?BENCHMARKS.sportiness_tiers:[];
   var ages=Array.isArray(BENCHMARKS.age_groups)?BENCHMARKS.age_groups:["20-29","30-39","40-49","50-59","60-69","70-79"];
@@ -889,169 +889,202 @@ views.benchmarks=function(h){
   tiers.forEach(function(t,i){if(t.id===benchPeer)peerIdx=i;});
   var peerTier=tiers[peerIdx]||tiers[1];
 
-  var refD=B.generated_at?day(String(B.generated_at).slice(0,10)):null;
-  var lastA=allActs.length?day(allActs[allActs.length-1].date):null;
-  var today=isn(refD)?refD:lastA;
-  var winDays=benchWin==="90"?90:null;
-  function inWin(dStr){
-    if(!winDays||today===null)return true;
-    var d=day(dStr);return d!==null&&d>today-winDays&&d<=today;
+  var allDates=[];
+  allActs.forEach(function(a){var d=day(a.date);if(d!==null)allDates.push(d);});
+  health.forEach(function(r){var d=day(r.date);if(d!==null)allDates.push(d);});
+  if(!allDates.length){
+    h.innerHTML='<div class="card empty">No activity or health data available for benchmarking.</div>';
+    return;
+  }
+  var minDataDay=Math.min.apply(null,allDates);
+  var maxDataDay=Math.max.apply(null,allDates);
+  var toDay=benchTo&&day(benchTo)!==null?Math.max(minDataDay,Math.min(maxDataDay,day(benchTo))):maxDataDay;
+  var fromDay=benchFrom&&day(benchFrom)!==null?Math.max(minDataDay,Math.min(toDay,day(benchFrom))):minDataDay;
+  var isPinnedTo=!!(benchTo&&day(benchTo)!==null&&day(benchTo)<maxDataDay);
+
+  var cmpDay=null;
+  if(benchCompare==="30")cmpDay=toDay-30;
+  else if(benchCompare==="90")cmpDay=toDay-90;
+  else if(benchCompare==="180")cmpDay=toDay-180;
+  else if(benchCompare==="365")cmpDay=toDay-365;
+  else if(benchCompare==="custom"&&benchCompareDate&&day(benchCompareDate)!==null)cmpDay=day(benchCompareDate);
+  if(cmpDay!==null){
+    cmpDay=Math.max(minDataDay,Math.min(toDay-1,cmpDay));
+    if(cmpDay>=toDay)cmpDay=null;
   }
 
-  var actsScope=filteredActs().filter(function(a){return inWin(a.date);});
-  var actsAllWin=allActs.filter(function(a){return inWin(a.date);});
-  var healthWin=health.filter(function(d){return inWin(d.date);});
-
-  /* Compute athlete's measured values */
-  var vo2List=actsScope.filter(function(a){return isn(a.vo2max);});
-  if(!vo2List.length)vo2List=actsAllWin.filter(function(a){return isn(a.vo2max);});
-  var myVo2=vo2List.length?vo2List[vo2List.length-1].vo2max:null;
-  var myVo2Date=vo2List.length?vo2List[vo2List.length-1].date:null;
-
-  var rhrVals=healthWin.slice(-30).map(function(d){return d.rhr_bpm;}).filter(isn);
-  var myRhr=rhrVals.length?median(rhrVals):null;
-
-  var hrvVals=healthWin.slice(-30).map(function(d){return d.hrv_last_night_ms;}).filter(isn);
-  var myHrv=hrvVals.length?median(hrvVals):null;
-
-  var slpVals=healthWin.slice(-30).map(function(d){return d.sleep_h;}).filter(isn);
-  var mySleep=slpVals.length?mean(slpVals):null;
-
-  var spanDays=winDays;
-  if(!spanDays&&actsAllWin.length>=2){
-    var d0=day(actsAllWin[0].date),d1=day(actsAllWin[actsAllWin.length-1].date);
-    if(isn(d0)&&isn(d1)&&d1>d0)spanDays=d1-d0+1;
-  }
-  var myWkHrs=(actsAllWin.length&&spanDays&&spanDays>=7)?(sumOf(actsAllWin.map(function(a){return a.duration_s;}))/3600)/(spanDays/7):null;
-
-  var runActs=actsAllWin.filter(function(a){return a.sport==="running"&&isn(a.pace_s_per_km)&&isn(a.distance_km)&&a.distance_km>=3;});
-  var myRunPace=runActs.length?median(runActs.map(function(a){return a.pace_s_per_km;})):null;
+  var actsScope=filteredActs();
+  var snapOpts={age:benchAge,sex:benchSex,peerIdx:peerIdx,weight:benchWeight,bm:BENCHMARKS,peakDays:60};
+  var curSnap=benchmarkSnapshot(toDay,allActs,actsScope,health,snapOpts);
+  var prevSnap=cmpDay!==null?benchmarkSnapshot(cmpDay,allActs,actsScope,health,snapOpts):null;
+  var timeline=benchmarkTimeline(fromDay,toDay,allActs,actsScope,health,Object.assign({stepDays:7},snapOpts));
 
   var ageFactor=(BENCHMARKS.masters_age_factors&&BENCHMARKS.masters_age_factors[benchAge])||1.0;
   var segCols=["bar","c7","c6","c1","c3","c4"];
 
+  var metricSpecs=[
+    {k:"vo2max",label:"VO2max",unit:"mL/kg/min",color:"c1",hib:true,fmt:function(v){return fx(v,1)+" mL/kg/min";},yFmt:function(v){return fx(v,0);},diffFmt:function(d){return (d>=0?"+":"")+fx(d,1)+" mL/kg/min";}},
+    {k:"rhr",label:"Resting HR",unit:"bpm",color:"c3",hib:false,fmt:function(v){return fx(v,0)+" bpm";},yFmt:function(v){return fx(v,0);},diffFmt:function(d){return (d>=0?"+":"")+fx(d,0)+" bpm";}},
+    {k:"hrv",label:"HRV (rMSSD)",unit:"ms",color:"c6",hib:true,fmt:function(v){return fx(v,0)+" ms";},yFmt:function(v){return fx(v,0);},diffFmt:function(d){return (d>=0?"+":"")+fx(d,0)+" ms";}},
+    {k:"weekly_hours",label:"Weekly Volume",unit:"h/wk",color:"c2",hib:true,fmt:function(v){return fx(v,1)+" h/wk";},yFmt:function(v){return fx(v,1);},diffFmt:function(d){return (d>=0?"+":"")+fx(d,1)+" h/wk";}},
+    {k:"sleep_h",label:"Sleep",unit:"h",color:"c4",hib:true,fmt:function(v){return fx(v,2)+" h";},yFmt:function(v){return fx(v,1);},diffFmt:function(d){return (d>=0?"+":"")+fx(d,2)+" h";}},
+    {k:"running_pace_s_per_km",label:"Running Pace",unit:"/km",color:"c8",hib:false,fmt:function(v){return pace(v)+" /km";},yFmt:pace,diffFmt:function(d){var ad=Math.abs(Math.round(d));return (d<=0?"−":"+")+Math.floor(ad/60)+":"+(ad%60<10?"0":"")+(ad%60)+" /km";}},
+    {k:"eftp",label:"eFTP (W/kg)",unit:"W/kg",color:"c7",hib:true,fmt:function(v){return fx(v,2)+" W/kg";},yFmt:function(v){return fx(v,1);},diffFmt:function(d){return (d>=0?"+":"")+fx(d,2)+" W/kg";}}
+  ];
+
+  var chartOpts=[{k:"composite",label:"Overall (0–100)",tip:"Composite sportiness index averaging all available metrics on a normalized 0–100 tier scale (with toggleable per-metric lines)."}];
+  metricSpecs.forEach(function(ms){
+    var hasPts=timeline.some(function(pt){return isn(pt.values[ms.k]);});
+    if(hasPts)chartOpts.push({k:ms.k,label:ms.label,tip:"Track "+ms.label+" over time across shaded age-group sportiness tiers."});
+  });
+  if(!chartOpts.some(function(o){return o.k===benchChartMetric;}))benchChartMetric="composite";
+
   var cards=[];
-  function pushMetric(key,val,fmtVal,fmtDiff,extraSub){
-    var m=mets[key];if(!m||!isn(val))return;
-    var cuts=null;
-    if(m.by_sex&&m.by_sex[benchSex]&&m.by_sex[benchSex][benchAge])cuts=m.by_sex[benchSex][benchAge];
-    else if(Array.isArray(m.universal))cuts=m.universal;
-    else if(m.base_20_29&&m.base_20_29[benchSex])cuts=m.base_20_29[benchSex].map(function(c){return Math.round(c/ageFactor);});
+  metricSpecs.forEach(function(ms){
+    if(ms.k==="eftp")return;
+    var val=curSnap.values[ms.k],ev=curSnap.evals[ms.k],m=mets[ms.k];
+    if(!m||!isn(val)||!ev)return;
+    var cuts=benchmarkCuts(ms.k,benchAge,benchSex,BENCHMARKS);
     if(!cuts)return;
-    var ev=evalBenchmark(val,cuts,m.higher_is_better!==false,peerIdx);
-    if(!ev)return;
-    cards.push({key:key,meta:m,val:val,cuts:cuts,ev:ev,fmtVal:fmtVal,fmtDiff:fmtDiff,extraSub:extraSub||""});
-  }
+    var prevVal=prevSnap?prevSnap.values[ms.k]:null;
+    var prevEv=prevSnap?prevSnap.evals[ms.k]:null;
+    cards.push({key:ms.k,spec:ms,meta:m,val:val,cuts:cuts,ev:ev,prevVal:prevVal,prevEv:prevEv,extraSub:curSnap.meta[ms.k]||""});
+  });
 
-  pushMetric("vo2max",myVo2,
-    function(v){return fx(v,1)+" mL/kg/min";},
-    function(d){return (d>=0?"+":"")+fx(d,1)+" mL/kg/min";},
-    myVo2Date?"Latest estimate on "+myVo2Date:"");
-  pushMetric("rhr",myRhr,
-    function(v){return fx(v,0)+" bpm";},
-    function(d){return (d>=0?"+":"")+fx(d,0)+" bpm";},
-    rhrVals.length?"30-night median ("+rhrVals.length+" nights)":"");
-  pushMetric("hrv",myHrv,
-    function(v){return fx(v,0)+" ms";},
-    function(d){return (d>=0?"+":"")+fx(d,0)+" ms";},
-    hrvVals.length?"30-night median ("+hrvVals.length+" nights)":"");
-  pushMetric("weekly_hours",myWkHrs,
-    function(v){return fx(v,1)+" h/wk";},
-    function(d){return (d>=0?"+":"")+fx(d,1)+" h/wk";},
-    spanDays?"All sports across "+Math.round(spanDays)+" days":"");
-  pushMetric("sleep_h",mySleep,
-    function(v){return fx(v,2)+" h";},
-    function(d){return (d>=0?"+":"")+fx(d,2)+" h";},
-    slpVals.length?"30-night mean ("+slpVals.length+" nights)":"");
-  pushMetric("running_pace_s_per_km",myRunPace,
-    function(v){return pace(v)+" /km";},
-    function(d){var ad=Math.abs(Math.round(d));return (d<=0?"−":"+")+Math.floor(ad/60)+":"+(ad%60<10?"0":"")+(ad%60)+" /km";},
-    runActs.length?"Median across "+runActs.length+" runs ≥3 km (includes easy runs)":"");
-
-  /* Cycling Coggan Power Profile */
   var cp=BENCHMARKS.cycling_power_profile;
-  var cycActs=actsAllWin.filter(function(a){return a.sport==="cycling";});
   var cpRows=[];
-  if(cp&&cp.by_sex&&cp.by_sex[benchSex]&&cycActs.length&&benchWeight>0){
-    var pMap={
-      "5s":maxOf(cycActs.map(function(a){return a.peak_power_5s_w;})),
-      "1m":maxOf(cycActs.map(function(a){return a.peak_power_1m_w;})),
-      "5m":maxOf(cycActs.map(function(a){return a.peak_power_5m_w;})),
-      "eftp":(function(){var m20=maxOf(cycActs.map(function(a){return a.max_20min_power_w;}));return m20!==null?m20*0.95:null;})()
-    };
+  if(cp&&cp.by_sex&&cp.by_sex[benchSex]&&benchWeight>0){
     (cp.durations||[]).forEach(function(dk){
-      var w=pMap[dk];
-      if(!isn(w))return;
-      var wkg=w/benchWeight;
-      var cuts=cp.by_sex[benchSex][dk].map(function(c){return +(c*ageFactor).toFixed(2);});
-      var ev=evalBenchmark(wkg,cuts,true,peerIdx);
-      if(ev)cpRows.push({key:dk,label:(cp.duration_labels&&cp.duration_labels[dk])||dk,watts:w,wkg:wkg,cuts:cuts,ev:ev});
+      var wkg=curSnap.values[dk],ev=curSnap.evals[dk],w=curSnap.cpWatts[dk];
+      if(!isn(wkg)||!ev)return;
+      var cuts=benchmarkCuts(dk,benchAge,benchSex,BENCHMARKS);
+      var prevWkg=prevSnap?prevSnap.values[dk]:null;
+      var prevEv=prevSnap?prevSnap.evals[dk]:null;
+      cpRows.push({key:dk,label:(cp.duration_labels&&cp.duration_labels[dk])||dk,watts:w,wkg:wkg,cuts:cuts,ev:ev,prevWkg:prevWkg,prevEv:prevEv});
     });
   }
 
   /* Controls card */
+  var presets=[[30,"30d"],[90,"90d"],[180,"180d"],[365,"1y"],[0,"All"]];
+  var cmpOpts=[["off","Off"],["30","30d ago"],["90","90d ago"],["180","6m ago"],["365","1y ago"],["custom","Custom date"]];
   var html='<div class="card">'
     +'<div class="row" style="margin-bottom:6px">'
     +'<b>Peer & Sportiness Benchmarks</b>'
     +'<span style="flex:1"></span>'
-    +'<span class="sub" style="margin:0">Offline peer-reviewed norms · settings saved locally in browser</span>'
+    +'<span class="sub" style="margin:0">Snapshot as of <b>'+esc(curSnap.date)+'</b>'+(prevSnap?' · vs <b>'+esc(prevSnap.date)+'</b>':'')+' · offline norms</span>'
     +'</div>'
     +'<div class="row">'
     +'<label'+tipAttrs("Select your age decade for age-adjusted VO2max, HRV, RHR, running pace, and Masters power scaling.","Age Group","Profile")+'>Age '
     +'<select class="sm" id="ba">'+ages.map(function(a){return '<option value="'+a+'"'+(a===benchAge?' selected':'')+'>'+a+'</option>';}).join("")+'</select></label>'
     +'<label'+tipAttrs("Biological sex reference cohort used by FRIEND, Quer, and Coggan normative tables.","Sex Cohort","Profile")+'>Sex '
     +'<select class="sm" id="bs"><option value="male"'+(benchSex==="male"?' selected':'')+'>Male</option><option value="female"'+(benchSex==="female"?' selected':'')+'>Female</option></select></label>'
-    +'<label'+tipAttrs("Choose which peer / sportiness group to compare your metrics against directly (from Average Human up to Elite).","Compare Against","Sportiness Tier")+'>Compare vs '
+    +'<label'+tipAttrs("Choose which peer / sportiness group to compare your metrics against directly (from Average Adult up to Elite).","Compare Against","Sportiness Tier")+'>Peer '
     +'<select class="sm" id="bp">'+tiers.slice(1).map(function(t){return '<option value="'+t.id+'"'+(t.id===benchPeer?' selected':'')+'>'+esc(t.label)+' ('+esc(t.mckay_tier)+')</option>';}).join("")+'</select></label>'
-    +'<label'+tipAttrs("Body mass in kg used to compute cycling power-to-weight ratios (W/kg) locally — never uploaded or committed.","Weight (kg)","Power Profile")+'>Weight (kg) '
-    +'<input type="number" class="sm" id="bw" min="35" max="180" step="0.5" value="'+benchWeight+'" style="width:72px"></label>'
-    +'<div class="seg" role="group" aria-label="Window">'
-    +'<button type="button" data-bwin="90" aria-pressed="'+(benchWin==="90")+'"'+tipAttrs("Use the last 90 days of activities and 30 nights of health data.","Recent (90d)","Window")+'>90d</button>'
-    +'<button type="button" data-bwin="all" aria-pressed="'+(benchWin==="all")+'"'+tipAttrs("Use all stored history for peak power, volume, and paces.","All Data","Window")+'>All</button>'
+    +'<label'+tipAttrs("Body mass in kg used to compute cycling power-to-weight ratios (W/kg) locally — never uploaded or committed.","Weight (kg)","Power Profile")+'>Weight '
+    +'<input type="number" class="sm" id="bw" min="35" max="180" step="0.5" value="'+benchWeight+'" style="width:68px"> kg</label>'
     +'</div>'
+    +'<div class="row" style="margin-bottom:4px">'
+    +presets.map(function(p){return '<button type="button" class="sm" data-brng="'+p[0]+'"'+tipAttrs(p[0]?"Zoom benchmark timeline to the last "+p[0]+" days.":"Show the entire stored history in the benchmark timeline.","Range: "+p[1],"Timeline")+'>'+p[1]+'</button>';}).join("")
+    +'<label'+tipAttrs("Start date for the benchmark trajectory chart.","From Date","Range")+'>From <input type="date" id="bf" value="'+esc(benchFrom||dayStr(fromDay))+'"></label>'
+    +'<label'+tipAttrs("End / As-Of date for both the trajectory chart and all benchmark snapshot cards below.","As-Of / To Date","Snapshot")+'>As of <input type="date" id="bt" value="'+esc(benchTo||dayStr(toDay))+'"></label>'
+    +(isPinnedTo?'<button type="button" class="sm on" id="blatest"'+tipAttrs("Return snapshot date to the most recent day in your data ("+dayStr(maxDataDay)+").","Jump to Latest","Snapshot")+'>Latest</button>':'')
+    +'<span style="flex:1"></span>'
+    +'<label'+tipAttrs("Overlay a ghost 'Then' marker on every tier bar to see your progress compared to an earlier date.","Then vs Now","Compare Date")+'>Then vs Now '
+    +'<select class="sm" id="bcmp">'+cmpOpts.map(function(o){return '<option value="'+o[0]+'"'+(o[0]===benchCompare?' selected':'')+'>'+o[1]+'</option>';}).join("")+'</select></label>'
+    +(benchCompare==="custom"?'<input type="date" id="bcmpd" value="'+esc(benchCompareDate||(cmpDay!==null?dayStr(cmpDay):dayStr(Math.max(minDataDay,toDay-90))))+'"'+tipAttrs("Custom historical baseline date to compare against.","Baseline Date","Then vs Now")+'>':'')
     +'</div>'
-    +'<div class="sub" style="margin:4px 0 0">Comparing against: <b>'+esc(peerTier.label)+'</b> ('+esc(peerTier.mckay_tier)+' · '+esc(peerTier.percentile_label)+') — '+esc(peerTier.description)+'</div>'
+    +'<div class="sub" style="margin:2px 0 0">Peer target: <b>'+esc(peerTier.label)+'</b> ('+esc(peerTier.mckay_tier)+' · '+esc(peerTier.percentile_label)+') — '+esc(peerTier.description)+'</div>'
     +'</div>';
 
+  /* Benchmark Trajectory Over Time chart card */
+  if(timeline.length>=2){
+    html+='<div class="card">'
+      +'<div class="row" style="margin-bottom:6px">'
+      +'<b>Benchmark trajectory over time</b>'
+      +'<span style="flex:1"></span>'
+      +'<span class="sub" style="margin:0">Click any date on the chart to inspect that day\'s snapshot</span>'
+      +'</div>'
+      +'<div class="row">'
+      +chartOpts.map(function(o){
+        return '<button type="button" class="sm'+(o.k===benchChartMetric?' on':'')+'" data-bcm="'+esc(o.k)+'"'+tipAttrs(o.tip,o.label,"Trajectory Metric")+'>'+esc(o.label)+'</button>';
+      }).join("")
+      +'</div>'
+      +'<div id="bchart"></div>'
+      +'</div>';
+  }
+
   /* Summary KPI strip */
-  if(cards.length){
-    html+='<div class="card"><b>Snapshot vs. '+esc(peerTier.label)+' ('+esc(benchAge)+' '+esc(benchSex)+')</b><div class="kmetrics">'
+  if(cards.length||isn(curSnap.composite)){
+    var compBadge="";
+    if(isn(curSnap.composite)){
+      var cTierIdx=Math.min(5,Math.floor(curSnap.composite/(100/6)));
+      var cTier=tiers[cTierIdx]||tiers[0];
+      var cPrev=prevSnap&&isn(prevSnap.composite)?prevSnap.composite:null;
+      var cDiff=cPrev!==null?(curSnap.composite-cPrev):null;
+      compBadge='<div class="km"'+tipAttrs("Mean tier placement across all available benchmark metrics (0–100 normalized scale).","Overall Sportiness Index","Composite")+'>'
+        +'<div class="l">Overall Index</div>'
+        +'<div class="v">'+fx(curSnap.composite,0)+' / 100</div>'
+        +'<div class="d">'+(cDiff!==null?'<span class="bdelta '+(cDiff>=0?'pos':'neg')+'">'+(cDiff>=0?'+':'')+fx(cDiff,1)+'</span> · ':'')+esc(cTier.short)+'</div>'
+        +'</div>';
+    }
+    html+='<div class="card"><b>Snapshot on '+esc(curSnap.date)+' vs. '+esc(peerTier.label)+' ('+esc(benchAge)+' '+esc(benchSex)+')</b><div class="kmetrics">'
+      +compBadge
       +cards.map(function(c){
         var myT=tiers[c.ev.tierIdx]||tiers[0];
         var dCls=c.ev.isBetter?"pos":"neg";
         return '<div class="km"'+tipAttrs(c.meta.note||c.meta.source,c.meta.label,"Benchmark")+'>'
           +'<div class="l">'+esc(c.meta.label)+'</div>'
-          +'<div class="v">'+esc(c.fmtVal(c.val))+'</div>'
-          +'<div class="d"><span class="bdelta '+dCls+'">'+esc(c.fmtDiff(c.ev.diff))+'</span> · '+esc(myT.short)+'</div>'
+          +'<div class="v">'+esc(c.spec.fmt(c.val))+'</div>'
+          +'<div class="d"><span class="bdelta '+dCls+'">'+esc(c.spec.diffFmt(c.ev.diff))+'</span> · '+esc(myT.short)+'</div>'
           +'</div>';
       }).join("")+'</div></div>';
   }
 
-  /* Detailed metric bars */
+  /* Detailed metric tier bars (with optional Then-vs-Now overlay) */
   cards.forEach(function(c){
     var myT=tiers[c.ev.tierIdx]||tiers[0];
     var dCls=c.ev.isBetter?"pos":"neg";
     var segHtml=tiers.map(function(t,i){
       var lo=c.cuts[i],hi=c.cuts[i+1];
-      var rng=c.fmtVal(lo)+" – "+c.fmtVal(hi);
+      var rng=c.spec.fmt(lo)+" – "+c.spec.fmt(hi);
       var isTgt=(i===peerIdx);
       return '<div class="bseg'+(isTgt?' tgt':'')+'" style="background:var(--'+segCols[i]+')"'+tipAttrs(t.description+" Range for "+benchAge+" "+benchSex+": "+rng+".",t.label+" ("+t.mckay_tier+")",t.percentile_label)+'></div>';
     }).join("");
     var labHtml=tiers.map(function(t,i){
       return '<span class="'+(i===c.ev.tierIdx?'on':'')+'">'+esc(t.short)+'</span>';
     }).join("");
+
+    var prevOverlay="",prevPill="";
+    if(c.prevEv&&isn(c.prevVal)){
+      var pT=tiers[c.prevEv.tierIdx]||tiers[0];
+      var chg=c.val-c.prevVal;
+      var chgGood=c.spec.hib?(chg>=0):(chg<=0);
+      var pL=Math.min(c.prevEv.posPct,c.ev.posPct),pW=Math.abs(c.ev.posPct-c.prevEv.posPct);
+      var tierShift=pT.short!==myT.short?(" · "+pT.short+" → "+myT.short):"";
+      prevPill=' <span class="bdelta '+(chgGood?'pos':'neg')+'"'+tipAttrs("Change from "+prevSnap.date+" ("+c.spec.fmt(c.prevVal)+", "+pT.label+") to "+curSnap.date+" ("+c.spec.fmt(c.val)+", "+myT.label+").","Progress vs "+prevSnap.date,"Then vs Now")+'>'+esc(c.spec.diffFmt(chg))+' since '+esc(prevSnap.date)+esc(tierShift)+'</span>';
+      if(pW>=0.8){
+        prevOverlay+='<div class="bprog" style="left:'+pL.toFixed(1)+'%;width:'+pW.toFixed(1)+'%;background:var(--'+(chgGood?'c3':'c7')+')"></div>';
+      }
+      prevOverlay+='<div class="bpin-prev" style="left:'+c.prevEv.posPct.toFixed(1)+'%"></div>';
+      if(pW>=7){
+        prevOverlay+='<div class="bpin-prev-lbl" style="left:'+c.prevEv.posPct.toFixed(1)+'%">Then</div>';
+      }
+    }
+
     html+='<div class="card">'
       +'<div class="row" style="margin-bottom:2px">'
       +'<b>'+esc(c.meta.label)+'</b>'
       +'<span class="st st-'+(c.ev.tierIdx>=3?'good':(c.ev.tierIdx>=1?'info':'caution'))+'"'+tipAttrs(myT.description,myT.label+" · "+myT.mckay_tier,"Your Tier")+'>'+esc(myT.label)+'</span>'
-      +'<span class="bdelta '+dCls+'"'+tipAttrs("Difference between your value ("+c.fmtVal(c.val)+") and the "+peerTier.label+" reference ("+c.fmtVal(c.ev.targetRef)+").","Delta vs "+peerTier.short,"Comparison")+'>'+esc(c.fmtDiff(c.ev.diff))+' vs '+esc(peerTier.short)+' ('+esc(c.fmtVal(c.ev.targetRef))+')</span>'
+      +'<span class="bdelta '+dCls+'"'+tipAttrs("Difference between your value ("+c.spec.fmt(c.val)+") and the "+peerTier.label+" reference ("+c.spec.fmt(c.ev.targetRef)+").","Delta vs "+peerTier.short,"Comparison")+'>'+esc(c.spec.diffFmt(c.ev.diff))+' vs '+esc(peerTier.short)+' ('+esc(c.spec.fmt(c.ev.targetRef))+')</span>'
+      +prevPill
       +'<span style="flex:1"></span>'
-      +'<span style="font-size:17px;font-weight:700">'+esc(c.fmtVal(c.val))+'</span>'
+      +'<span style="font-size:17px;font-weight:700">'+esc(c.spec.fmt(c.val))+'</span>'
       +'</div>'
       +(c.extraSub?'<div class="sub" style="margin:0 0 6px">'+esc(c.extraSub)+'</div>':'')
       +'<div class="bscale">'
       +'<div class="bsegs">'+segHtml+'</div>'
       +'<div class="btgt-mark" style="left:'+c.ev.targetPosPct.toFixed(1)+'%"></div>'
+      +prevOverlay
       +'<div class="bpin" style="left:'+c.ev.posPct.toFixed(1)+'%"></div>'
       +'<div class="bpin-lbl" style="left:'+c.ev.posPct.toFixed(1)+'%">You</div>'
       +'<div class="blabs">'+labHtml+'</div>'
@@ -1064,15 +1097,21 @@ views.benchmarks=function(h){
   if(cpRows.length){
     var cpTiers=cp.tiers||tiers;
     html+='<div class="card">'
-      +'<div class="row" style="margin-bottom:4px"><b>Cycling Power-to-Weight Profile (Coggan · '+fx(benchWeight,1)+' kg'+(ageFactor<1?' · Masters '+Math.round(ageFactor*100)+'%':'')+')</b></div>'
+      +'<div class="row" style="margin-bottom:4px"><b>Cycling Power-to-Weight Profile (Coggan · '+fx(benchWeight,1)+' kg · 60d rolling peak as of '+esc(curSnap.date)+(ageFactor<1?' · Masters '+Math.round(ageFactor*100)+'%':'')+')</b></div>'
       +'<div class="bgrid">'
       +cpRows.map(function(r){
         var ct=cpTiers[r.ev.tierIdx]||tiers[r.ev.tierIdx];
         var dCls=r.ev.isBetter?"pos":"neg";
+        var pChg="";
+        if(isn(r.prevWkg)&&prevSnap){
+          var cd=r.wkg-r.prevWkg;
+          pChg='<div class="sub" style="margin:3px 0 0"><span class="bdelta '+(cd>=0?'pos':'neg')+'">'+(cd>=0?'+':'')+fx(cd,2)+' W/kg</span> since '+esc(prevSnap.date)+' ('+fx(r.prevWkg,2)+')</div>';
+        }
         return '<div class="bmini"'+tipAttrs("Peak "+r.label+": "+fx(r.watts,0)+" W ("+fx(r.wkg,2)+" W/kg). "+peerTier.label+" reference: "+fx(r.ev.targetRef,2)+" W/kg.",r.label,"Coggan Power Profile")+'>'
           +'<div class="row" style="margin-bottom:2px"><b>'+esc(r.label)+'</b><span style="flex:1"></span><span class="st st-'+(r.ev.tierIdx>=3?'good':'info')+'">'+esc(ct.label)+'</span></div>'
           +'<div style="font-size:20px;font-weight:700">'+fx(r.wkg,2)+' W/kg <span class="sub" style="font-weight:400">('+fx(r.watts,0)+' W)</span></div>'
           +'<div class="sub" style="margin:4px 0 0"><span class="bdelta '+dCls+'">'+(r.ev.diff>=0?"+":"")+fx(r.ev.diff,2)+' W/kg</span> vs '+esc(peerTier.short)+' ('+fx(r.ev.targetRef,2)+')</div>'
+          +pChg
           +'</div>';
       }).join("")
       +'</div>'
@@ -1089,14 +1128,102 @@ views.benchmarks=function(h){
     +'</ul></details></div>';
 
   h.innerHTML=html;
+
+  /* Render Benchmark Trajectory Chart */
+  var bcHost=document.getElementById("bchart");
+  if(bcHost&&timeline.length>=2){
+    var xDom=[fromDay,toDay];
+    var xTks=dateTicks(fromDay,toDay,660);
+    var onPickDay=function(d){
+      benchTo=dayStr(Math.max(minDataDay,Math.min(maxDataDay,d)));
+      try{localStorage.setItem("garminpy_bench_to",benchTo);}catch(e){}
+      render();
+    };
+    if(benchChartMetric==="composite"){
+      var compBands=tiers.map(function(t,i){return {y0:i*(100/6),y1:(i+1)*(100/6),color:segCols[i],label:t.short};});
+      var compPts=timeline.map(function(pt){return [pt.day,pt.composite];});
+      var compFit=polyFit(compPts,1);
+      var compSeries=[
+        {key:"composite",name:"Overall Index",legendName:"Overall (0–100)",color:"fg",kind:"line",dots:timeline.length<=35,pts:compPts,fmt:function(v){var ti=Math.min(5,Math.floor(v/(100/6)));return fx(v,1)+" / 100 ("+(tiers[ti]?tiers[ti].short:"")+")";}}
+      ];
+      if(compFit){
+        compSeries.push({key:"deg1",name:"Linear trend",legendName:"Linear (deg 1)",color:"c5",kind:"line",dash:true,noSnap:true,evalAt:compFit.evalAt,pts:compFit.pts,fmt:function(v){return fx(v,1)+" / 100";},stat:"Linear trend: "+fmtSlope(compFit.slope30,"pts")+(compFit.r2!==null?" (R²="+fx(compFit.r2,2)+")":"")});
+      }
+      metricSpecs.forEach(function(ms){
+        var mPts=timeline.map(function(pt){return [pt.day,pt.evals[ms.k]?pt.evals[ms.k].posPct:null];});
+        if(mPts.some(function(p){return isn(p[1]);})){
+          compSeries.push({key:ms.k,name:ms.label,color:ms.color,kind:"line",hidden:true,pts:mPts,fmt:function(v){var ti=Math.min(5,Math.floor(v/(100/6)));return fx(v,0)+" / 100 ("+(tiers[ti]?tiers[ti].short:"")+")";}});
+        }
+      });
+      chart(bcHost,{
+        id:"bench_composite",
+        h:290,xDomain:xDom,xTicks:xTks,xFmt:dateFmt,
+        yDomain:[0,100],yLabel:"Normalized sportiness score (0–100 · higher = fitter)",yFmt:function(v){return fx(v,0);},
+        bands:compBands,
+        refLine:{y:Math.min(96,(peerIdx+1)*(100/6)),color:"c5",label:peerTier.short},
+        statsFn:function(vis){return vis.filter(function(s){return s.stat;}).map(function(s){return s.stat;}).join(" · ");},
+        onClickX:onPickDay,
+        series:compSeries
+      });
+    }else{
+      var ms=metricSpecs.filter(function(m){return m.k===benchChartMetric;})[0];
+      var cuts=ms?benchmarkCuts(ms.k,benchAge,benchSex,BENCHMARKS):null;
+      if(ms&&cuts){
+        var mBands=tiers.map(function(t,i){return {y0:cuts[i],y1:cuts[i+1],color:segCols[i],label:t.short};});
+        var mPts=timeline.map(function(pt){return [pt.day,isn(pt.values[ms.k])?pt.values[ms.k]:null];});
+        var mFit=polyFit(mPts,1);
+        var valsOnly=mPts.map(function(p){return p[1];}).filter(isn);
+        var cMin=Math.min.apply(null,cuts),cMax=Math.max.apply(null,cuts);
+        var dMin=valsOnly.length?Math.min(cMin,Math.min.apply(null,valsOnly)):cMin;
+        var dMax=valsOnly.length?Math.max(cMax,Math.max.apply(null,valsOnly)):cMax;
+        var yPad=(dMax-dMin)*0.04||1;
+        var mSeries=[
+          {key:"val",name:ms.label,color:ms.color,kind:"line",dots:timeline.length<=35,pts:mPts,fmt:function(v){
+            var ev=evalBenchmark(v,cuts,ms.hib,peerIdx);
+            return ms.fmt(v)+(ev&&tiers[ev.tierIdx]?" ("+tiers[ev.tierIdx].short+")":"");
+          }}
+        ];
+        if(mFit){
+          mSeries.push({key:"deg1",name:"Linear trend",legendName:"Linear (deg 1)",color:"c5",kind:"line",dash:true,noSnap:true,evalAt:mFit.evalAt,pts:mFit.pts,fmt:ms.fmt,stat:"Linear trend: "+fmtSlope(mFit.slope30,ms.unit)+(mFit.r2!==null?" (R²="+fx(mFit.r2,2)+")":"")});
+        }
+        chart(bcHost,{
+          id:"bench_"+ms.k,
+          h:290,xDomain:xDom,xTicks:xTks,xFmt:dateFmt,
+          yDomain:[dMin-yPad,dMax+yPad],invertY:!ms.hib,
+          yLabel:ms.label+" ("+ms.unit+")"+(ms.hib?" — higher = fitter":" — top = fitter"),
+          yFmt:ms.yFmt,
+          bands:mBands,
+          refLine:{y:cuts[peerIdx+1],color:"c5",label:peerTier.short},
+          statsFn:function(vis){return vis.filter(function(s){return s.stat;}).map(function(s){return s.stat;}).join(" · ");},
+          onClickX:onPickDay,
+          series:mSeries
+        });
+      }
+    }
+  }
+
+  /* Bind controls */
   var ba=document.getElementById("ba"),bs=document.getElementById("bs"),bp=document.getElementById("bp"),bw=document.getElementById("bw");
+  var bf=document.getElementById("bf"),bt=document.getElementById("bt"),blatest=document.getElementById("blatest"),bcmp=document.getElementById("bcmp"),bcmpd=document.getElementById("bcmpd");
   if(ba)ba.onchange=function(){benchAge=ba.value;try{localStorage.setItem("garminpy_bench_age",benchAge);}catch(e){}render();};
   if(bs)bs.onchange=function(){benchSex=bs.value;try{localStorage.setItem("garminpy_bench_sex",benchSex);}catch(e){}render();};
   if(bp)bp.onchange=function(){benchPeer=bp.value;try{localStorage.setItem("garminpy_bench_peer",benchPeer);}catch(e){}render();};
   if(bw)bw.onchange=function(){var v=Number(bw.value);if(isn(v)&&v>=35&&v<=180){benchWeight=v;try{localStorage.setItem("garminpy_bench_wt",String(v));}catch(e){}render();}};
-  [].forEach.call(h.querySelectorAll("[data-bwin]"),function(b){b.onclick=function(){
-    benchWin=b.getAttribute("data-bwin");
-    try{localStorage.setItem("garminpy_bench_win",benchWin);}catch(e){}
+  if(bf)bf.onchange=function(){benchFrom=bf.value;try{localStorage.setItem("garminpy_bench_from",benchFrom);}catch(e){}render();};
+  if(bt)bt.onchange=function(){benchTo=bt.value;try{localStorage.setItem("garminpy_bench_to",benchTo);}catch(e){}render();};
+  if(blatest)blatest.onclick=function(){benchTo="";try{localStorage.setItem("garminpy_bench_to","");}catch(e){}render();};
+  if(bcmp)bcmp.onchange=function(){benchCompare=bcmp.value;try{localStorage.setItem("garminpy_bench_cmp",benchCompare);}catch(e){}render();};
+  if(bcmpd)bcmpd.onchange=function(){benchCompareDate=bcmpd.value;try{localStorage.setItem("garminpy_bench_cmpd",benchCompareDate);}catch(e){}render();};
+  [].forEach.call(h.querySelectorAll("[data-brng]"),function(b){b.onclick=function(){
+    var n=Number(b.getAttribute("data-brng"));
+    benchTo="";
+    benchFrom=n?dayStr(Math.max(minDataDay,maxDataDay-n+1)):"";
+    try{localStorage.setItem("garminpy_bench_from",benchFrom);localStorage.setItem("garminpy_bench_to","");}catch(e){}
+    render();
+  };});
+  [].forEach.call(h.querySelectorAll("[data-bcm]"),function(b){b.onclick=function(){
+    benchChartMetric=b.getAttribute("data-bcm");
+    try{localStorage.setItem("garminpy_bench_cm",benchChartMetric);}catch(e){}
     render();
   };});
 };

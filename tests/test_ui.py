@@ -224,3 +224,61 @@ if (!resRhr || resRhr.tierIdx !== 4 || !resRhr.isBetter || resRhr.diff >= 0) {
     f.write_text(harness)
     r = subprocess.run(["node", str(f)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node missing")
+def test_js_benchmark_timeline(tmp_path, bundle):
+    js = [t for a, t in parse(build_dashboard(bundle)).scripts if not a.get("type")][0]
+    m_bm = re.search(r"^var BENCHMARKS=.*?;$", js, re.M)
+    m_helpers = re.search(r"^function isn\(.*?\nfunction sumOf\([^\n]*", js, re.S | re.M)
+    m_bench = re.search(
+        r"^function evalBenchmark\(.*?\nfunction benchmarkTimeline\(.*?\n\}",
+        js,
+        re.S | re.M,
+    )
+    assert m_bm and m_helpers and m_bench, "benchmark timeline helpers missing from UI bundle"
+    harness = (
+        "\n".join([m_bm.group(0), m_helpers.group(0), m_bench.group(0)])
+        + """
+const acts = [
+  {date: "2026-01-10", sport: "running", duration_s: 3600, distance_km: 10, pace_s_per_km: 360, vo2max: 45},
+  {date: "2026-01-20", sport: "cycling", duration_s: 7200, max_20min_power_w: 220},
+  {date: "2026-03-10", sport: "running", duration_s: 5400, distance_km: 15, pace_s_per_km: 300, vo2max: 55},
+  {date: "2026-03-20", sport: "cycling", duration_s: 10800, max_20min_power_w: 290},
+  {date: "2026-03-25", sport: "cycling", duration_s: 10800, max_20min_power_w: 280}
+];
+const health = [];
+for (let i = 0; i < 90; i++) {
+  const d = day("2026-01-01") + i;
+  const improving = i >= 50;
+  health.push({
+    date: dayStr(d),
+    rhr_bpm: improving ? 48 : 62,
+    hrv_last_night_ms: improving ? 78 : 48,
+    sleep_h: improving ? 8.1 : 6.8
+  });
+}
+const opts = {age: "30-39", sex: "male", peerIdx: 1, weight: 75, bm: BENCHMARKS, peakDays: 60};
+const tl = benchmarkTimeline(day("2026-01-25"), day("2026-03-30"), acts, acts, health, Object.assign({stepDays: 7}, opts));
+if (tl.length < 8) throw new Error("Expected weekly timeline points, got " + tl.length);
+const first = tl[0], last = tl[tl.length - 1];
+if (!isn(first.composite) || !isn(last.composite)) throw new Error("Missing composite scores");
+if (last.composite <= first.composite + 10) {
+  throw new Error("Expected composite improvement over time: " + first.composite + " -> " + last.composite);
+}
+if (first.values.vo2max !== 45 || last.values.vo2max !== 55) {
+  throw new Error("VO2max timeline mismatch: " + first.values.vo2max + " -> " + last.values.vo2max);
+}
+if (last.values.rhr >= first.values.rhr) {
+  throw new Error("Expected RHR drop over time: " + first.values.rhr + " -> " + last.values.rhr);
+}
+if (!(last.values.eftp > first.values.eftp)) {
+  throw new Error("Expected eFTP W/kg gain over time: " + first.values.eftp + " -> " + last.values.eftp);
+}
+if (last.date !== "2026-03-30") throw new Error("Timeline must include exact end date");
+"""
+    )
+    f = tmp_path / "bench_timeline_test.js"
+    f.write_text(harness)
+    r = subprocess.run(["node", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
