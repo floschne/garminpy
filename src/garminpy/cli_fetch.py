@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
+from pathlib import Path
 import random
 import threading
 import time
@@ -17,12 +18,43 @@ from garminpy.client import clone_client
 from garminpy.metrics import fetch_metric, list_available
 from garminpy.store import MISSING, atomic_write_json, metric_path, read_json, save
 
-DEFAULT_WORKERS = 4
+DEFAULT_WORKERS = 2
 DEFAULT_RETRIES = 4
-DEFAULT_DELAY = 0.2
+DEFAULT_DELAY = 0.75
+REFETCH_DAYS = 2
 RATE_LIMIT_BASE_DELAY = 15.0
 TRANSIENT_BASE_DELAY = 1.0
 MAX_BACKOFF_DELAY = 120.0
+
+
+def is_empty_payload(val: Any) -> bool:
+    """Return True when a cached value represents missing or empty data."""
+    return val is MISSING or val is None or val == {} or val == [] or val == ""
+
+
+def cached_metric(
+    metric: str,
+    d: date,
+    data_dir: Path,
+    *,
+    today: date | None = None,
+    force: bool = False,
+    warn: bool = True,
+) -> Any:
+    """Return a usable cached payload for (metric, d), or MISSING if it must be fetched.
+
+    The last ``REFETCH_DAYS`` days (today and yesterday) are always re-fetched so
+    partial evening / pre-sync data is refreshed. Missing, corrupt, or empty files
+    (0-byte, ``null``, ``{}``, ``[]``) are also treated as missing.
+    """
+    if force:
+        return MISSING
+    ref_today = today or date.today()
+    cache_cutoff = ref_today - timedelta(days=REFETCH_DAYS - 1)
+    if d >= cache_cutoff:
+        return MISSING
+    val = read_json(metric_path(metric, d, base=data_dir), default=MISSING, warn=warn)
+    return MISSING if is_empty_payload(val) else val
 
 _STATUS_LOCK = threading.Lock()
 _sleep = time.sleep  # overridable in tests
@@ -222,8 +254,9 @@ def register(root: click.Group) -> None:
     ) -> None:
         """Fetch a daily metric from Garmin Connect.
 
-        Past days already in the local store are skipped unless --force (today
-        is always re-fetched). Requests run in parallel with jitter and
+        Older days with non-empty data already in the local store are skipped
+        unless --force; the last 2 days (today and yesterday) and empty/corrupt
+        files are always re-fetched. Requests run in parallel with jitter and
         exponential backoff retries on rate-limit/transient errors. Status lines
         go to stderr; with --print stdout is a single JSON envelope whose data
         is a list of {date, data}. Exits 1 if any day failed.
@@ -241,8 +274,8 @@ def register(root: click.Group) -> None:
         to_fetch: list[date] = []
 
         for d in all_dates:
-            if do_save and not force and d < today:
-                cached = read_json(metric_path(metric, d, base=data_dir), default=MISSING)
+            if do_save:
+                cached = cached_metric(metric, d, data_dir, today=today, force=force)
                 if cached is not MISSING:
                     _status(f"Skipped {metric}/{d} (cached)")
                     skipped += 1
@@ -400,8 +433,10 @@ def register(root: click.Group) -> None:
             atomic_write_json(list_path, ordered)
             _status(f"Saved activity list ({len(ordered)} total) -> {list_path}")
 
-        def _needs(path) -> bool:
-            return force or not (path.exists() and path.stat().st_size > 0)
+        def _needs(path: Path) -> bool:
+            if force:
+                return True
+            return is_empty_payload(read_json(path, default=MISSING))
 
         pending: list[tuple[int, str, dict, bool, bool]] = []
         for i, (bucket, act) in enumerate(valid, 1):

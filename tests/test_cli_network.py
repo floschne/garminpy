@@ -1,7 +1,7 @@
 """fetch / activities / auth with a fake client; the network is never touched."""
 import json
 import threading
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from click.testing import CliRunner
@@ -164,12 +164,31 @@ def test_fetch_skips_cached_past_days_and_force_redownloads(tmp_path, patch_clie
     assert set(c.calls) == {("stats", "2026-01-03"), ("stats", "2026-01-02")}
 
 
-def test_fetch_always_refetches_today(tmp_path, patch_client):
-    today = date.today().isoformat()
+def test_default_download_rate_settings():
+    assert cli_fetch.DEFAULT_WORKERS == 2
+    assert 0.5 <= cli_fetch.DEFAULT_DELAY <= 1.0
+
+
+def test_fetch_always_refetches_last_two_days(tmp_path, patch_client):
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+    two_days_ago = today - timedelta(days=2)
     c = patch_client(FakeClient())
-    assert run(tmp_path, "fetch", "stats").exit_code == 0
-    assert run(tmp_path, "fetch", "stats").exit_code == 0
-    assert c.calls == [("stats", today), ("stats", today)]
+
+    r1 = run(tmp_path, "fetch", "stats", "-d", today.isoformat(), "-n", "3")
+    assert r1.exit_code == 0, r1.output
+    assert set(c.calls) == {
+        ("stats", today.isoformat()),
+        ("stats", yesterday.isoformat()),
+        ("stats", two_days_ago.isoformat()),
+    }
+
+    # Re-running always re-fetches today and yesterday, but skips 2 days ago
+    c.calls.clear()
+    r2 = run(tmp_path, "fetch", "stats", "-d", today.isoformat(), "-n", "3")
+    assert r2.exit_code == 0, r2.output
+    assert set(c.calls) == {("stats", today.isoformat()), ("stats", yesterday.isoformat())}
+    assert "skipped 1 (cached)" in r2.output
 
 
 def test_fetch_all_cached_skips_auth(tmp_path):
@@ -182,23 +201,48 @@ def test_fetch_all_cached_skips_auth(tmp_path):
     assert "skipped 1 (cached)" in r.output
 
 
-def test_fetch_redownloads_corrupt_or_empty_and_skips_null(tmp_path, patch_client):
+def test_fetch_redownloads_corrupt_and_empty_files(tmp_path, patch_client):
     stats_dir = tmp_path / "stats"
     stats_dir.mkdir(parents=True)
-    (stats_dir / "2026-01-03.json").write_text("{corrupt")
-    (stats_dir / "2026-01-02.json").write_text("")
-    (stats_dir / "2026-01-01.json").write_text("null")
+    (stats_dir / "2026-01-06.json").write_text(json.dumps({"day": "cached"}))
+    (stats_dir / "2026-01-05.json").write_text("{corrupt")
+    (stats_dir / "2026-01-04.json").write_text("")
+    (stats_dir / "2026-01-03.json").write_text("null")
+    (stats_dir / "2026-01-02.json").write_text("{}")
+    (stats_dir / "2026-01-01.json").write_text("[]")
 
     c = patch_client(FakeClient())
-    r = run(tmp_path, "fetch", "stats", "-d", "2026-01-03", "-n", "3", "--print")
+    r = run(tmp_path, "fetch", "stats", "-d", "2026-01-06", "-n", "6", "--print")
     assert r.exit_code == 0, r.output
-    assert set(c.calls) == {("stats", "2026-01-03"), ("stats", "2026-01-02")}
+    assert set(c.calls) == {
+        ("stats", "2026-01-05"),
+        ("stats", "2026-01-04"),
+        ("stats", "2026-01-03"),
+        ("stats", "2026-01-02"),
+        ("stats", "2026-01-01"),
+    }
+    assert "skipped 1 (cached)" in r.stderr
     d = json.loads(r.stdout)
     assert d["data"] == [
+        {"date": "2026-01-06", "data": {"day": "cached"}},
+        {"date": "2026-01-05", "data": {"day": "2026-01-05"}},
+        {"date": "2026-01-04", "data": {"day": "2026-01-04"}},
         {"date": "2026-01-03", "data": {"day": "2026-01-03"}},
         {"date": "2026-01-02", "data": {"day": "2026-01-02"}},
-        {"date": "2026-01-01", "data": None},
+        {"date": "2026-01-01", "data": {"day": "2026-01-01"}},
     ]
+
+
+def test_activities_redownloads_empty_details_and_splits(tmp_path, patch_client):
+    act_dir = tmp_path / "activities" / "running" / "2"
+    act_dir.mkdir(parents=True)
+    (act_dir / "details.json").write_text("null")
+    (act_dir / "splits.json").write_text("{}")
+
+    c = patch_client(FakeClient(acts=[_act(2, "2026-01-05")]))
+    r = run(tmp_path, "activities", "-f", "2026-01-01", "-t", "2026-01-31")
+    assert r.exit_code == 0, r.output
+    assert set(c.calls) == {("details", "2"), ("splits", "2")}
 
 
 def test_fetch_no_save_does_not_use_cache(tmp_path, patch_client):

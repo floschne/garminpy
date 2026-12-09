@@ -9,9 +9,12 @@ from pathlib import Path
 import click
 
 from garminpy.cli_common import DATE, confirm_overwrite, data_dir_of, token_dir_of
-from garminpy.cli_fetch import DEFAULT_DELAY, DEFAULT_RETRIES, DEFAULT_WORKERS
+from garminpy.cli_fetch import DEFAULT_DELAY, DEFAULT_RETRIES, DEFAULT_WORKERS, cached_metric
 from garminpy.coach import list_reports
 from garminpy.metrics import list_available
+from garminpy.store import MISSING
+
+DEFAULT_INIT_DAYS = 30
 
 
 def _is_interactive(yes: bool) -> bool:
@@ -31,10 +34,63 @@ def _parse_metrics(raw: str) -> list[str]:
     return chosen
 
 
+def _count_metric_requests(
+    metric_list: list[str],
+    end_d: date,
+    days: int,
+    data_dir: Path,
+    *,
+    today: date,
+    force: bool,
+) -> tuple[int, int]:
+    """Return ``(to_fetch, cached)`` daily metric request counts."""
+    all_dates = [end_d - timedelta(days=i) for i in range(days)]
+    to_fetch = 0
+    cached = 0
+    for m in metric_list:
+        for d in all_dates:
+            if cached_metric(m, d, data_dir, today=today, force=force, warn=False) is MISSING:
+                to_fetch += 1
+            else:
+                cached += 1
+    return to_fetch, cached
+
+
+def _format_request_estimate(
+    metric_to_fetch: int,
+    metric_cached: int,
+    *,
+    include_metrics: bool,
+    include_activities: bool,
+    workers: int,
+    delay: float,
+) -> str:
+    """Format a concise estimate of API requests before starting downloads."""
+    parts: list[str] = []
+    if include_metrics:
+        m_part = f"{metric_to_fetch:,} daily metric request(s)"
+        if metric_cached:
+            m_part += f" ({metric_cached:,} cached)"
+        parts.append(m_part)
+    if include_activities:
+        parts.append("1 activity list + 2 per uncached activity")
+    summary = " + ".join(parts)
+    rate = f"{workers} worker(s), ~{delay:g}s delay"
+    if metric_to_fetch > 0 and delay > 0:
+        est_s = int(round(metric_to_fetch * delay / max(1, workers)))
+        if est_s >= 60:
+            mins, secs = divmod(est_s, 60)
+            eta = f"~{mins}m {secs}s" if secs else f"~{mins}m"
+        else:
+            eta = f"~{est_s}s"
+        return f"Estimated API requests: {summary} ({rate}; metrics {eta})."
+    return f"Estimated API requests: {summary} ({rate})."
+
+
 def register(root: click.Group) -> None:
     @root.command("init")
     @click.option("--from", "-f", "from_date", type=DATE, default=None,
-                  help="Start date for backfill (default: 180 days ago).")
+                  help=f"Start date for backfill (default: {DEFAULT_INIT_DAYS} days ago).")
     @click.option("--to", "-t", "to_date", type=DATE, default=None,
                   help="End date for backfill (default: today).")
     @click.option("--metrics", default="all", show_default=True,
@@ -78,13 +134,23 @@ def register(root: click.Group) -> None:
     ) -> None:
         """Download Garmin history, prepare coaching storage, and build the local dashboard.
 
-        Interactive by default: prompts for date range, scope, and confirmation before
-        overwriting files. Pass --yes (and optionally --force) for non-interactive runs.
+        Interactive by default: checks dashboard overwrite up front, prompts for date
+        range and scope, displays the estimated API request count, and asks to proceed.
+        Pass --yes (and optionally --force) for non-interactive runs.
         """
         interactive = _is_interactive(yes)
         today = date.today()
         end_d = to_date or today
-        start_d = from_date or (end_d - timedelta(days=180))
+        start_d = from_date or (end_d - timedelta(days=DEFAULT_INIT_DAYS))
+
+        allow_overwrite = False
+        if interactive and not skip_ui:
+            allow_overwrite = confirm_overwrite(
+                out,
+                force=force,
+                label="dashboard file",
+                allow_prompt=True,
+            )
 
         if interactive:
             click.echo("garminpy setup — press Enter to accept defaults:", err=True)
@@ -95,7 +161,7 @@ def register(root: click.Group) -> None:
             if not skip_activities:
                 activity_type = click.prompt("  Activity sports ('all' or sport name)", default=activity_type, err=True)
             if not force:
-                force = click.confirm("  Force re-download cached data / overwrite existing dashboard?", default=False, err=True)
+                force = click.confirm("  Force re-download cached data?", default=False, err=True)
 
         if start_d > end_d:
             raise click.ClickException(f"Start date ({start_d}) cannot be after end date ({end_d}).")
@@ -104,6 +170,36 @@ def register(root: click.Group) -> None:
         days = (end_d - start_d).days + 1
         data_dir = data_dir_of(ctx)
         token_dir = token_dir_of(ctx)
+
+        # Check dashboard overwrite up front before any auth or downloads.
+        if not interactive and not skip_ui:
+            allow_overwrite = confirm_overwrite(
+                out,
+                force=force,
+                label="dashboard file",
+                allow_prompt=False,
+            )
+
+        # Show estimated API request count before starting downloads.
+        if not (skip_fetch and skip_activities):
+            metric_to_fetch, metric_cached = (
+                _count_metric_requests(metric_list, end_d, days, data_dir, today=today, force=force)
+                if not skip_fetch
+                else (0, 0)
+            )
+            click.echo(
+                _format_request_estimate(
+                    metric_to_fetch,
+                    metric_cached,
+                    include_metrics=not skip_fetch,
+                    include_activities=not skip_activities,
+                    workers=workers,
+                    delay=delay,
+                ),
+                err=True,
+            )
+            if interactive and not click.confirm("Proceed with download?", default=True, err=True):
+                raise click.ClickException("Aborted.")
 
         # 1. Verify authentication when any network download is requested
         if not (skip_fetch and skip_activities):
@@ -181,12 +277,6 @@ def register(root: click.Group) -> None:
             )
 
         if not skip_ui:
-            allow_overwrite = confirm_overwrite(
-                out,
-                force=force,
-                label="dashboard file",
-                allow_prompt=interactive,
-            )
             ui_grp = root.commands["ui"]
             build_cmd = ui_grp.commands["build"]
             ctx.invoke(

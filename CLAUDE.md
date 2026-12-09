@@ -22,7 +22,7 @@ uv run garminpy data show <metric> <date>                # always JSON envelope 
 uv run garminpy data dump <metric> -f 2025-01-01 -t 2025-01-31   # always JSON envelope (data = [{date, data}])
 ```
 
-Network commands (`auth`, `fetch`, `activities`) write status lines to stderr, abort on auth errors or exhausted rate-limit retries, and exit 1 if any day/download failed. `fetch` and `activities` need valid tokens when hitting the network; otherwise they fail with a hint to run `auth login`. `fetch` skips past days already on disk (today is always re-fetched) unless `--force`; `activities` merges `list.json` by `activityId` and skips existing details/splits unless `--force`. Both run downloads in parallel (`--workers/-w`, default 4) with per-request jitter (`--delay`, default 0.2s) and coordinated exponential backoff retries (`--retries`, default 4) on 429/transient errors.
+Network commands (`auth`, `fetch`, `activities`) write status lines to stderr, abort on auth errors or exhausted rate-limit retries, and exit 1 if any day/download failed. `fetch` and `activities` need valid tokens when hitting the network; otherwise they fail with a hint to run `auth login`. `fetch` skips older days already on disk with non-empty data (the last 2 days — today and yesterday — plus empty/corrupt files are always re-fetched) unless `--force`; `activities` merges `list.json` by `activityId` and skips existing non-empty details/splits unless `--force`. Both run downloads in parallel (`--workers/-w`, default 2) with per-request jitter (`--delay`, default 0.75s) and coordinated exponential backoff retries (`--retries`, default 4) on 429/transient errors.
 
 ## JSON envelope
 

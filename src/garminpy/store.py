@@ -51,7 +51,7 @@ def metric_path(metric: str, cdate: date, base: Path = DEFAULT_DATA_DIR) -> Path
     return Path(base) / metric / f"{cdate.isoformat()}.json"
 
 
-def read_json(path: Path, default=None):
+def read_json(path: Path, default=None, *, warn: bool = True):
     """Read a JSON file; return ``default`` (with a stderr warning) if empty/corrupt/unreadable."""
     path = Path(path)
     try:
@@ -59,15 +59,18 @@ def read_json(path: Path, default=None):
     except FileNotFoundError:
         return default
     except OSError as e:
-        print(f"warning: cannot read {path}: {e}", file=sys.stderr)
+        if warn:
+            print(f"warning: cannot read {path}: {e}", file=sys.stderr)
         return default
     if not text.strip():
-        print(f"warning: empty JSON file {path}", file=sys.stderr)
+        if warn:
+            print(f"warning: empty JSON file {path}", file=sys.stderr)
         return default
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        print(f"warning: corrupt JSON in {path}: {e}", file=sys.stderr)
+        if warn:
+            print(f"warning: corrupt JSON in {path}: {e}", file=sys.stderr)
         return default
 
 
