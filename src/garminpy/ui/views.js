@@ -70,7 +70,36 @@ views.overview=function(h){
   }
 
   var hrvE=lookupGlossaryTip("HRV","intermediate"),rhrE=lookupGlossaryTip("RHR","intermediate");
-  var html='<div class="tiles">'
+  var briefHtml="";
+  if(dailyBrief||coachCheckins.length){
+    var latestCk=coachCheckins.length?coachCheckins[0]:null;
+    var dbRd=(dailyBrief&&dailyBrief.readiness)||{};
+    var dbGr=(dailyBrief&&dailyBrief.guardrails)||{};
+    var asOfDay=dailyBrief&&dailyBrief.as_of?day(dailyBrief.as_of):today;
+    var ckFresh=latestCk&&asOfDay!==null&&day(latestCk.date)!==null&&(asOfDay-day(latestCk.date)<=2);
+    var rdStatus=(ckFresh&&latestCk.readiness)?latestCk.readiness:(dbRd.status||"unknown");
+    var rdLabels={green:"Ready",yellow:"Caution",red:"Recovery Alert",info:"Note",unknown:"No Signal"};
+    var rdHeadline=(ckFresh&&latestCk.headline)?latestCk.headline:(dbRd.headline||"Sync daily metrics to see readiness");
+    var ckLvl=latestCk&&latestCk.levels&&latestCk.levels[coachLevel];
+    var actionTxt=(ckFresh&&((ckLvl&&ckLvl.today_action)||latestCk.today_action))||"";
+    var guardParts=[];
+    if(isn(dbGr.long_run_cap_km))guardParts.push("110% long-run cap: "+fx(dbGr.long_run_cap_km,1)+" km");
+    if(isn(dbGr.latest_acwr))guardParts.push("ACWR "+fx(dbGr.latest_acwr,2)+(dbGr.acwr_status?" ("+dbGr.acwr_status+")":""));
+    if(dbRd.active_flags&&dbRd.active_flags.length)guardParts.push(dbRd.active_flags.length+" health flag"+(dbRd.active_flags.length===1?"":"s"));
+    var refreshDue=dailyBrief&&dailyBrief.recommended_coach_mode==="macro";
+    briefHtml='<div class="card brief-bar rd-'+esc(rdStatus)+'">'
+      +'<div class="row" style="margin-bottom:4px">'
+      +'<span class="rd-pill rd-'+esc(rdStatus)+'">'+esc(rdLabels[rdStatus]||rdStatus)+'</span>'
+      +'<b>'+esc(rdHeadline)+'</b>'
+      +'<span style="flex:1"></span>'
+      +(refreshDue?'<span class="st st-caution"'+tipAttrs("Macro coaching report is behind recent data or triggered by a recovery/load event.","Macro Refresh Due","Coaching")+'>Macro refresh due</span>':'')
+      +'<button type="button" class="sm" id="goCoach">Open Coach →</button>'
+      +'</div>'
+      +(actionTxt?'<div class="prose" style="margin:2px 0 4px"><b>Today:</b> '+esc(actionTxt)+'</div>':'')
+      +(guardParts.length?'<div class="sub" style="margin:0">'+(ckFresh?'Check-in '+esc(latestCk.date)+' · ':'')+(guardParts.join(" · "))+'</div>':'')
+      +'</div>';
+  }
+  var html=briefHtml+'<div class="tiles">'
     +tile("Last 7 days ("+activeSportLabel()+")",v7,s7,"Acute 7-day volume, sessions, and climbing for "+activeSportLabel()+".","Volume")
     +tile("Last 28 days ("+activeSportLabel()+")",v28,s28,"Rolling 28-day chronic baseline and weekly average for "+activeSportLabel()+".","Volume")
     +t3
@@ -342,6 +371,8 @@ views.overview=function(h){
   }
 
   h.innerHTML=html;
+  var goCoachBtn=document.getElementById("goCoach");
+  if(goCoachBtn)goCoachBtn.onclick=function(){curTab="coach";openId=null;syncHash();render();window.scrollTo(0,0);};
   [].forEach.call(h.querySelectorAll("[data-bm]"),function(b){b.onclick=function(){ovBarMetric=b.getAttribute("data-bm");render();};});
   [].forEach.call(h.querySelectorAll("[data-sp]"),function(r){r.onclick=function(){selectSport(r.getAttribute("data-sp"),"all");};});
   [].forEach.call(h.querySelectorAll("[data-sub-go]"),function(r){r.onclick=function(){selectSport(selSport,r.getAttribute("data-sub-go"));};});
@@ -550,6 +581,28 @@ function drill(h,r){
   var html='<button class="back" id="back"'+tipAttrs("Return to the "+activeSportLabel().toLowerCase()+" activity list","Back","Navigation")+'>← Back to '+esc(activeSportLabel().toLowerCase())+'</button>'
     +'<div class="card"><div class="row" style="margin-bottom:4px"><b>'+esc(r.name||r.id)+'</b> '+badge(r.sport,r.activity_type_label)+'</div>'
     +'<div class="sub" style="margin:0">'+metaParts.join(" · ")+'</div></div>';
+
+  var dbRec=debriefByActId[String(r.id)];
+  var actNote=noteByActId[String(r.id)];
+  if(dbRec||actNote){
+    html+='<div class="card">';
+    if(dbRec){
+      var dObj=dbRec.debrief;
+      var vst=dObj.verdict||"info";
+      html+='<div class="row" style="margin-bottom:4px"><b>Coach Session Debrief</b><span class="st st-'+esc(vst)+'">'+esc(vst)+'</span>'
+        +'<span style="flex:1"></span><span class="sub" style="margin:0">'+esc(dbRec.date||"")+(dbRec.model?' · '+esc(dbRec.model):'')+'</span></div>'
+        +'<p class="prose" style="margin:2px 0 4px">'+esc(dObj.summary||"")+'</p>'
+        +(dObj.takeaway?'<div class="sub" style="margin:0"><b>Takeaway:</b> '+esc(dObj.takeaway)+'</div>':'');
+    }
+    if(actNote){
+      var nMeta=[];
+      if(isn(actNote.rpe))nMeta.push("RPE "+actNote.rpe+"/10");
+      if(isn(actNote.soreness))nMeta.push("soreness "+actNote.soreness+"/5");
+      if(Array.isArray(actNote.tags)&&actNote.tags.length)nMeta.push("#"+actNote.tags.join(" #"));
+      html+='<div class="sub" style="margin:'+(dbRec?'8px':'0')+' 0 0"><b>Athlete note'+(nMeta.length?' ('+esc(nMeta.join(" · "))+')':'')+':</b> '+esc(actNote.text||"")+'</div>';
+    }
+    html+='</div>';
+  }
 
   if(sp.length&&(hasPaceOrSpeed||hasHr||hasPwr)){
     html+='<div class="card">';
@@ -1228,23 +1281,16 @@ views.benchmarks=function(h){
   };});
 };
 
-/* ---------- Coach report view (multi-level, multi-dimensional, versioned, sport-aware) ---------- */
+/* ---------- Coach report view (two-tier: Daily Check-Ins + versioned Macro Reports) ---------- */
 views.coach=function(h){
   var repKeys=Object.keys(coachHistory);
-  if(!repKeys.length){
+  var hasCheckins=coachCheckins.length>0;
+  var hasBrief=!!dailyBrief;
+  if(!repKeys.length&&!hasCheckins&&!hasBrief){
     h.innerHTML='<div class="card"><b>No coaching report generated yet</b>'
-      +'<p class="prose">Use the <code>sports-coach</code> skill with your coding agent to analyze your stored Garmin data and publish a multi-level (Beginner / Intermediate / Expert) interpretation here.</p>'
-      +'<p class="sub">Example: save a report via <code>uv run garminpy coach save all --in report.json</code> (or for a specific sport like <code>running</code> / <code>cycling</code>), then run <code>uv run garminpy ui build --open</code>.</p></div>';
+      +'<p class="prose">Use the <code>sports-coach</code> skill with your coding agent to analyze your stored Garmin data and publish a daily check-in or multi-level (Beginner / Intermediate / Expert) coaching review here.</p>'
+      +'<p class="sub">Example: run <code>uv run garminpy sync --ui</code> for daily guardrails, or save a daily check-in via <code>uv run garminpy coach checkin save --in checkin.json</code> / macro report via <code>uv run garminpy coach save all --in report.json</code>.</p></div>';
     return;
-  }
-  var targetKey=(selSport!=="all"&&selSub!=="all")?selSub:selSport;
-  var resolvedKey=coachHistory[targetKey]?targetKey:(coachHistory[selSport]?selSport:(coachHistory.all?"all":repKeys[0]));
-  var versions=coachHistory[resolvedKey]||[];
-  var chosenVid=coachVerMap[resolvedKey]||"";
-  var rep=versions.filter(function(r){return r.version_id===chosenVid;})[0]||versions[0];
-  var fallbackNotice="";
-  if(resolvedKey!==targetKey){
-    fallbackNotice='No dedicated coaching report for <b>'+esc(activeSportLabel())+'</b> yet — showing the <b>'+esc(rep.sport_label||niceLabel(resolvedKey))+'</b> report. Ask your agent to run the <code>sports-coach</code> skill for <code>'+esc(targetKey)+'</code> to add one.';
   }
 
   var levels=[
@@ -1252,19 +1298,27 @@ views.coach=function(h){
     ["intermediate","Intermediate","Practical coaching language referencing your real numbers, trends, and weekly guardrails."],
     ["expert","Expert","Full exercise-physiology mechanisms, statistical context, thresholds, and peer-reviewed citations."]
   ];
-  var ov=(rep.overview&&(rep.overview[coachLevel]||rep.overview.intermediate||rep.overview.beginner))||{};
-  var dims=Array.isArray(rep.dimensions)?rep.dimensions:[];
-  if(coachDim!=="all"&&!dims.some(function(d){return d.id===coachDim;}))coachDim="all";
 
-  var repGlossary=compileGlossary(Array.isArray(rep.glossary)?rep.glossary:[]);
+  var targetKey=(selSport!=="all"&&selSub!=="all")?selSub:selSport;
+  var resolvedKey=repKeys.length?(coachHistory[targetKey]?targetKey:(coachHistory[selSport]?selSport:(coachHistory.all?"all":repKeys[0]))):null;
+  var versions=resolvedKey?(coachHistory[resolvedKey]||[]):[];
+  var chosenVid=resolvedKey?(coachVerMap[resolvedKey]||""):"";
+  var rep=versions.length?(versions.filter(function(r){return r.version_id===chosenVid;})[0]||versions[0]):null;
+  var repIdx=rep?versions.indexOf(rep):-1;
+  var prevRep=(repIdx>=0&&repIdx+1<versions.length)?versions[repIdx+1]:null;
+
+  var repGlossary=compileGlossary(rep&&Array.isArray(rep.glossary)?rep.glossary:[]);
   var usedTerms={};
   function fmtText(s){
     return coachHighlight?highlightTerms(s,repGlossary,coachLevel,usedTerms):esc(s);
   }
 
+  var html="";
+
+  /* Top controls bar */
   var verSelectHtml="";
   if(versions.length>1){
-    verSelectHtml=' <label'+tipAttrs("Switch between saved coaching versions for "+esc(rep.sport_label||resolvedKey)+" across different AI models and generation dates.","Report Version","History")+'>Version <select class="sm" id="cver">'
+    verSelectHtml=' <label'+tipAttrs("Switch between saved coaching versions for "+esc((rep&&rep.sport_label)||resolvedKey)+" across different AI models and generation dates.","Report Version","History")+'>Version <select class="sm" id="cver">'
       +versions.map(function(v,idx){
         var dt=v.generated_at?String(v.generated_at).slice(0,16).replace("T"," "):"unknown date";
         var mdl=v.model||"unknown model";
@@ -1272,8 +1326,7 @@ views.coach=function(h){
         return '<option value="'+esc(v.version_id||"")+'"'+(v===rep?' selected':'')+'>'+esc(lbl)+'</option>';
       }).join("")+'</select></label>';
   }
-
-  var html='<div class="card"><div class="row" style="margin-bottom:4px">'
+  html+='<div class="card"><div class="row" style="margin-bottom:4px">'
     +'<span class="sub" style="margin:0">Detail level:</span>'
     +'<div class="seg" role="group" aria-label="Explanation level">'
     +levels.map(function(l){return '<button type="button" data-cl="'+l[0]+'" aria-pressed="'+(coachLevel===l[0])+'"'+tipAttrs(l[2],l[1]+" Level","Audience")+'>'+l[1]+'</button>';}).join("")
@@ -1281,14 +1334,15 @@ views.coach=function(h){
     +'<button type="button" class="sm'+(coachHighlight?' on':'')+'" id="chl" aria-pressed="'+coachHighlight+'"'+tipAttrs("Highlight sports-science terms and Garmin metrics inside the coaching text with hover/focus definitions tailored to your selected detail level.","Highlight Terms","Glossary","Click to "+(coachHighlight?"disable":"enable")+" keyword highlights")+'>Highlight terms</button>'
     +verSelectHtml
     +'<span style="flex:1"></span>'
-    +'<span class="sub" style="margin:0">Scope: <b>'+esc(rep.sport_label||niceLabel(rep.sport))+'</b>'
-    +(rep.period_from||rep.period_to?' · '+esc(rep.period_from||"?")+' → '+esc(rep.period_to||"?"):'')
-    +(rep.model?' · <span class="badge"'+tipAttrs("AI model and agent harness that invoked the sports-coach skill to produce this report version.","Report Attribution","Provenance")+'>Model: '+esc(rep.model)+(rep.harness?' ('+esc(rep.harness)+')':'')+'</span>':'')
-    +(rep.generated_at?' · '+esc(String(rep.generated_at).slice(0,16).replace("T"," ")):'')
-    +'</span></div>';
+    +(rep?('<span class="sub" style="margin:0">Scope: <b>'+esc(rep.sport_label||niceLabel(rep.sport))+'</b>'
+      +(rep.period_from||rep.period_to?' · '+esc(rep.period_from||"?")+' → '+esc(rep.period_to||"?"):'')
+      +(rep.model?' · <span class="badge"'+tipAttrs("AI model and agent harness that invoked the sports-coach skill to produce this report version.","Report Attribution","Provenance")+'>Model: '+esc(rep.model)+(rep.harness?' ('+esc(rep.harness)+')':'')+'</span>':'')
+      +(rep.generated_at?' · '+esc(String(rep.generated_at).slice(0,16).replace("T"," ")):'')
+      +'</span>'):'')
+    +'</div>';
 
   if(repKeys.length>1){
-    html+='<div class="row" style="margin:8px 0 0"><span class="sub" style="margin:0">Available reports:</span>'
+    html+='<div class="row" style="margin:8px 0 0"><span class="sub" style="margin:0">Available macro reports:</span>'
       +repKeys.map(function(k){
         var vList=coachHistory[k]||[];
         var r2=vList[0];
@@ -1299,7 +1353,132 @@ views.coach=function(h){
   }
   html+='</div>';
 
+  /* Athlete goals & context strip */
+  if(athleteContext&&((Array.isArray(athleteContext.goals)&&athleteContext.goals.length)||(Array.isArray(athleteContext.watchpoints)&&athleteContext.watchpoints.length))){
+    var ctxParts=[];
+    (athleteContext.goals||[]).forEach(function(g){
+      if(typeof g==="string")ctxParts.push("Goal: "+g);
+      else if(g&&g.name)ctxParts.push("Goal: "+g.name+(g.target_date?" ("+g.target_date+")":""));
+    });
+    (athleteContext.watchpoints||[]).forEach(function(w){ctxParts.push("Watch: "+w);});
+    if(ctxParts.length){
+      html+='<div class="notice" style="margin-bottom:12px"><b>Athlete context:</b> '+ctxParts.map(esc).join(" · ")+'</div>';
+    }
+  }
+
+  /* Tier 1: Daily Check-In & Zero-Token Guardrails */
+  if(hasCheckins||hasBrief){
+    var activeCk=hasCheckins?(coachCheckins.filter(function(c){return String(c.date)===selCheckinDate;})[0]||coachCheckins[0]):null;
+    var dbRd=(dailyBrief&&dailyBrief.readiness)||{};
+    var dbGr=(dailyBrief&&dailyBrief.guardrails)||{};
+    var ckRd=(activeCk&&activeCk.readiness)||dbRd.status||"unknown";
+    var rdNames={green:"Ready",yellow:"Caution",red:"Recovery Alert",info:"Info",unknown:"No Signal"};
+
+    html+='<div class="card brief-bar rd-'+esc(ckRd)+'">'
+      +'<div class="row" style="margin-bottom:4px">'
+      +'<b>Daily Check-In</b>'
+      +'<span class="rd-pill rd-'+esc(ckRd)+'">'+esc(rdNames[ckRd]||ckRd)+'</span>';
+    if(coachCheckins.length>1){
+      html+='<select class="sm" id="ckdate"'+tipAttrs("Browse recent daily coaching check-ins.","Check-In Date","Daily Journal")+'>'
+        +coachCheckins.map(function(c,i){return '<option value="'+esc(c.date)+'"'+(c===activeCk?' selected':'')+'>'+esc(c.date)+(i===0?' [latest]':'')+'</option>';}).join("")
+        +'</select>';
+    }else if(activeCk){
+      html+='<span class="sub" style="margin:0">'+esc(activeCk.date)+'</span>';
+    }else if(dailyBrief&&dailyBrief.as_of){
+      html+='<span class="sub" style="margin:0">Deterministic brief · '+esc(dailyBrief.as_of)+'</span>';
+    }
+    html+='<span style="flex:1"></span>'
+      +(activeCk&&activeCk.model?'<span class="badge">Model: '+esc(activeCk.model)+(activeCk.harness?' ('+esc(activeCk.harness)+')':'')+'</span>':'')
+      +'</div>';
+
+    if(activeCk){
+      var lvlOv=(activeCk.levels&&activeCk.levels[coachLevel])||{};
+      var ckSummary=lvlOv.summary||activeCk.summary||"";
+      var ckAction=lvlOv.today_action||activeCk.today_action||"";
+      html+='<div style="font-size:15.5px;font-weight:600;margin:2px 0 4px">'+fmtText(activeCk.headline||"")+'</div>'
+        +'<p class="prose" style="margin:4px 0 6px">'+fmtText(ckSummary)+'</p>'
+        +'<div class="pri" style="margin-top:6px"><h3>Today\'s Action</h3><div class="prose" style="margin:0">'+fmtText(ckAction)+'</div>'
+        +(activeCk.priority_alignment?'<div class="sub" style="margin:6px 0 0"><b>Macro priority check:</b> '+fmtText(activeCk.priority_alignment)+'</div>':'')
+        +'</div>';
+
+      var debriefs=Array.isArray(activeCk.session_debriefs)?activeCk.session_debriefs:[];
+      if(debriefs.length){
+        html+='<div class="debrief-list">'+debriefs.map(function(d){
+          var vst=d.verdict||"info";
+          var hasAct=allActs.some(function(a){return String(a.id)===String(d.activity_id);});
+          return '<div class="debrief-item'+(hasAct?' click':'')+'"'+(hasAct?' data-open-act="'+esc(d.activity_id)+'"':'')+'>'
+            +'<div class="row" style="margin-bottom:2px"><b>'+esc(d.title||("Activity "+d.activity_id))+'</b>'
+            +'<span class="st st-'+esc(vst)+'">'+esc(vst)+'</span>'
+            +(hasAct?'<span style="flex:1"></span><span class="sub" style="margin:0">Inspect splits →</span>':'')+'</div>'
+            +'<div>'+fmtText(d.summary||"")+'</div>'
+            +(d.takeaway?'<div class="sub" style="margin:3px 0 0"><b>Takeaway:</b> '+fmtText(d.takeaway)+'</div>':'')
+            +'</div>';
+        }).join("")+'</div>';
+      }
+
+      var dayNotes=notesByDate[activeCk.date]||[];
+      if(dayNotes.length){
+        html+='<div class="sub" style="margin:8px 0 0"><b>Your note ('+esc(activeCk.date)+'):</b> '
+          +dayNotes.map(function(n){
+            var m=[];
+            if(isn(n.rpe))m.push("RPE "+n.rpe+"/10");
+            if(isn(n.soreness))m.push("soreness "+n.soreness+"/5");
+            if(Array.isArray(n.tags)&&n.tags.length)m.push("#"+n.tags.join(" #"));
+            return esc(n.text)+(m.length?" ("+esc(m.join(", "))+")":"");
+          }).join(" · ")+'</div>';
+      }
+    }else if(dailyBrief){
+      html+='<div style="font-size:15px;font-weight:600;margin:2px 0 4px">'+esc(dbRd.headline||"")+'</div>'
+        +'<div class="sub" style="margin:2px 0 0">Zero-token deterministic guardrails. Ask your agent to run a quick daily check-in (<code>garminpy coach context --mode daily</code>) for AI session debriefs.</div>';
+    }
+
+    /* Deterministic guardrails strip */
+    var gChips=[];
+    if(isn(dbRd.hrv_ms))gChips.push(["HRV",fx(dbRd.hrv_ms,0)+" ms",isn(dbRd.hrv_delta_pct)?((dbRd.hrv_delta_pct>=0?"+":"")+fx(dbRd.hrv_delta_pct,0)+"% vs 28d"):""]);
+    if(isn(dbRd.rhr_bpm))gChips.push(["RHR",fx(dbRd.rhr_bpm,0)+" bpm",isn(dbRd.rhr_delta_bpm)?((dbRd.rhr_delta_bpm>=0?"+":"")+fx(dbRd.rhr_delta_bpm,1)+" bpm") :""]);
+    if(isn(dbRd.sleep_h))gChips.push(["Sleep",fx(dbRd.sleep_h,1)+" h",isn(dbRd.sleep_7d_h)?"7d avg "+fx(dbRd.sleep_7d_h,1)+" h":""]);
+    if(isn(dbGr.long_run_cap_km))gChips.push(["110% Long-Run Cap",fx(dbGr.long_run_cap_km,1)+" km",isn(dbGr.longest_run_30d_km)?"30d max "+fx(dbGr.longest_run_30d_km,1)+" km":""]);
+    if(isn(dbGr.latest_acwr))gChips.push(["Garmin ACWR",fx(dbGr.latest_acwr,2),dbGr.acwr_status||""]);
+    if(isn(dbGr.sessions_7d))gChips.push(["Last 7d",dbGr.sessions_7d+" sessions",isn(dbGr.hours_7d)?fx(dbGr.hours_7d,1)+" h":""]);
+    if(gChips.length){
+      html+='<div class="kmetrics" style="margin-top:8px">'+gChips.map(function(c){
+        return '<div class="km"><div class="l">'+esc(c[0])+'</div><div class="v">'+esc(c[1])+'</div>'+(c[2]?'<div class="d">'+esc(c[2])+'</div>':'')+'</div>';
+      }).join("")+'</div>';
+    }
+    html+='</div>';
+  }
+
+  /* Freshness banner for macro report */
+  if(dailyBrief&&Array.isArray(dailyBrief.coach_freshness)&&resolvedKey){
+    var cf=dailyBrief.coach_freshness.filter(function(f){return f.sport===resolvedKey;})[0]
+      ||dailyBrief.coach_freshness.filter(function(f){return f.sport==="all";})[0];
+    if(cf&&cf.refresh_recommended){
+      var fParts=[];
+      if(isn(cf.days_behind))fParts.push(cf.days_behind+" day"+(cf.days_behind===1?"":"s")+" behind");
+      if(isn(cf.new_activities_since)&&cf.new_activities_since>0)fParts.push(cf.new_activities_since+" new activit"+(cf.new_activities_since===1?"y":"ies"));
+      html+='<div class="stale-banner"><span class="st st-caution">Macro Refresh Recommended</span>'
+        +'<span><b>'+esc((rep&&rep.sport_label)||niceLabel(resolvedKey))+'</b> macro report'+(fParts.length?' is '+esc(fParts.join(" · ")):'')
+        +(cf.refresh_reasons&&cf.refresh_reasons.length?' — '+esc(cf.refresh_reasons.join("; ")):'')+'.</span></div>';
+    }
+  }
+
+  if(!rep){
+    html+='<div class="card"><b>No macro coaching report stored yet</b>'
+      +'<p class="prose">Run the <code>sports-coach</code> skill in macro mode (<code>uv run garminpy coach context --mode macro --json</code>) to add a full 6-dimension × 3-level strategic review.</p></div>';
+    h.innerHTML=html;
+    bindCoachControls();
+    return;
+  }
+
+  var fallbackNotice="";
+  if(resolvedKey!==targetKey){
+    fallbackNotice='No dedicated coaching report for <b>'+esc(activeSportLabel())+'</b> yet — showing the <b>'+esc(rep.sport_label||niceLabel(resolvedKey))+'</b> report. Ask your agent to run the <code>sports-coach</code> skill for <code>'+esc(targetKey)+'</code> to add one.';
+  }
   if(fallbackNotice)html+='<div class="notice">'+fallbackNotice+'</div>';
+
+  var ov=(rep.overview&&(rep.overview[coachLevel]||rep.overview.intermediate||rep.overview.beginner))||{};
+  var dims=Array.isArray(rep.dimensions)?rep.dimensions:[];
+  if(coachDim!=="all"&&!dims.some(function(d){return d.id===coachDim;}))coachDim="all";
 
   /* Executive summary card */
   html+='<div class="card">'
@@ -1314,6 +1493,56 @@ views.coach=function(h){
     html+='<div class="pri"><h3>Next 7 days</h3><div class="prose" style="margin:0">'+fmtText(ov.next_week_focus)+'</div></div>';
   }
   html+='</div>';
+
+  /* Since Last Report / Continuity card */
+  var slr=rep.since_last_report;
+  if(slr&&typeof slr==="object"){
+    html+='<div class="card"><div class="row" style="margin-bottom:4px"><b>Progress Since Last Report</b>'
+      +(slr.previous_period_to?'<span class="sub" style="margin:0">vs '+esc(slr.previous_period_to)+(isn(slr.days_elapsed)?' ('+slr.days_elapsed+'d)':'')+'</span>':'')
+      +'</div><p class="prose" style="margin:2px 0 8px">'+fmtText(slr.summary||"")+'</p>';
+    if(Array.isArray(slr.priority_adherence)&&slr.priority_adherence.length){
+      html+='<div style="margin-bottom:8px"><div class="sub" style="margin:0 0 4px"><b>Prior Priorities Check</b></div>'
+        +slr.priority_adherence.map(function(pa){
+          var ast=pa.status||"na";
+          return '<div class="shift-row"><span class="adh adh-'+esc(ast)+'">'+esc(ast)+'</span><span><b>'+esc(pa.priority||"")+'</b>'+(pa.note?' — '+fmtText(pa.note):'')+'</span></div>';
+        }).join("")+'</div>';
+    }
+    if(Array.isArray(slr.dimension_shifts)&&slr.dimension_shifts.length){
+      html+='<div><div class="sub" style="margin:0 0 4px"><b>Dimension Status Shifts</b></div>'
+        +slr.dimension_shifts.map(function(ds){
+          return '<div class="shift-row"><b>'+esc(niceLabel(ds.id))+'</b>'
+            +'<span class="st st-'+esc(ds.from_status||"info")+'">'+esc(ds.from_status||"info")+'</span> → '
+            +'<span class="st st-'+esc(ds.to_status||"info")+'">'+esc(ds.to_status||"info")+'</span>'
+            +(ds.note?'<span class="sub" style="margin:0">'+fmtText(ds.note)+'</span>':'')+'</div>';
+        }).join("")+'</div>';
+    }
+    html+='</div>';
+  }
+
+  /* Automatic version-to-version diff when >1 versions exist */
+  if(prevRep){
+    var pMap={};
+    (prevRep.dimensions||[]).forEach(function(d){pMap[d.id]=d;});
+    var diffRows=dims.map(function(d){
+      var pd=pMap[d.id];
+      var fromSt=pd?(pd.status||"info"):null;
+      var toSt=d.status||"info";
+      var changed=fromSt&&fromSt!==toSt;
+      return {title:d.title,fromSt:fromSt,toSt:toSt,changed:changed};
+    });
+    var nChanged=diffRows.filter(function(x){return x.changed;}).length;
+    html+='<div class="card"><details class="refs"><summary>Compare vs previous version ('
+      +esc(String(prevRep.generated_at||prevRep.version_id).slice(0,10))
+      +(prevRep.model?' · '+esc(prevRep.model):'')
+      +' · '+nChanged+' status change'+(nChanged===1?'':'s')+')</summary><div style="margin-top:8px">'
+      +diffRows.map(function(x){
+        return '<div class="shift-row"><b>'+esc(x.title)+'</b>'
+          +(x.fromSt?'<span class="st st-'+esc(x.fromSt)+'">'+esc(x.fromSt)+'</span> → ':'')
+          +'<span class="st st-'+esc(x.toSt)+'">'+esc(x.toSt)+'</span>'
+          +(x.changed?'<span class="badge">Changed</span>':'<span class="sub" style="margin:0">Unchanged</span>')
+          +'</div>';
+      }).join("")+'</div></details></div>';
+  }
 
   /* Dimension filter bar */
   var stTips={
@@ -1378,30 +1607,39 @@ views.coach=function(h){
   html+='<div class="sub" style="margin:'+(refs.length||detected.length?'8px 0 0':'0')+'">'+esc(rep.disclaimer||"Educational sports-science coaching interpretation based on wearable data; not medical advice.")+'</div></div>';
 
   h.innerHTML=html;
-  var cver=document.getElementById("cver");
-  if(cver)cver.onchange=function(){coachVerMap[resolvedKey]=cver.value;render();};
-  var chlBtn=document.getElementById("chl");
-  if(chlBtn)chlBtn.onclick=function(){
-    coachHighlight=!coachHighlight;
-    try{localStorage.setItem("garminpy_coach_hl",coachHighlight?"1":"0");}catch(e){}
-    render();
-  };
-  [].forEach.call(h.querySelectorAll("[data-cl]"),function(b){b.onclick=function(){
-    coachLevel=b.getAttribute("data-cl");
-    try{localStorage.setItem("garminpy_coach_level",coachLevel);}catch(e){}
-    syncHash();render();
-  };});
-  [].forEach.call(h.querySelectorAll("[data-cd]"),function(b){b.onclick=function(){coachDim=b.getAttribute("data-cd");render();};});
-  [].forEach.call(h.querySelectorAll("[data-cr]"),function(b){b.onclick=function(){
-    var k=b.getAttribute("data-cr");
-    if(k==="all"||sportMap[k]){selectSport(k,"all");return;}
-    for(var i=0;i<sports.length;i++){
-      var sp=sports[i];
-      if(sp.subtypes&&sp.subtypes.some(function(st){return st.key===k;})){
-        selectSport(sp.key,k);return;
+  bindCoachControls();
+
+  function bindCoachControls(){
+    var cver=document.getElementById("cver");
+    if(cver&&resolvedKey)cver.onchange=function(){coachVerMap[resolvedKey]=cver.value;render();};
+    var ckdate=document.getElementById("ckdate");
+    if(ckdate)ckdate.onchange=function(){selCheckinDate=ckdate.value;render();};
+    var chlBtn=document.getElementById("chl");
+    if(chlBtn)chlBtn.onclick=function(){
+      coachHighlight=!coachHighlight;
+      try{localStorage.setItem("garminpy_coach_hl",coachHighlight?"1":"0");}catch(e){}
+      render();
+    };
+    [].forEach.call(h.querySelectorAll("[data-cl]"),function(b){b.onclick=function(){
+      coachLevel=b.getAttribute("data-cl");
+      try{localStorage.setItem("garminpy_coach_level",coachLevel);}catch(e){}
+      syncHash();render();
+    };});
+    [].forEach.call(h.querySelectorAll("[data-cd]"),function(b){b.onclick=function(){coachDim=b.getAttribute("data-cd");render();};});
+    [].forEach.call(h.querySelectorAll("[data-open-act]"),function(el){el.onclick=function(){
+      curTab="activities";openId=el.getAttribute("data-open-act");syncHash();render();window.scrollTo(0,0);
+    };});
+    [].forEach.call(h.querySelectorAll("[data-cr]"),function(b){b.onclick=function(){
+      var k=b.getAttribute("data-cr");
+      if(k==="all"||sportMap[k]){selectSport(k,"all");return;}
+      for(var i=0;i<sports.length;i++){
+        var sp=sports[i];
+        if(sp.subtypes&&sp.subtypes.some(function(st){return st.key===k;})){
+          selectSport(sp.key,k);return;
+        }
       }
-    }
-  };});
+    };});
+  }
 };
 
 /* ---------- shell ---------- */

@@ -245,3 +245,31 @@ Shared rules:
 - `today` is injectable everywhere (`today: date | None = None` -> `date.today()`).
 - `plan generate`: `--race-date` and `--goal-time` are required; past race date -> UsageError.
   `generate_plan(...)` raises `ValueError` for race_date <= plan start.
+
+## Day-to-Day Sync, Daily Brief & Two-Tier Coaching (Dec 2026)
+
+### Module `garminpy/metrics.py`
+- `CORE_METRICS`: 8 daily metrics actively consumed by analytics/UI (`hrv`, `sleep`, `stats`, `rhr`, `body_battery`, `respiration`, `training_readiness`, `training_status`).
+- `resolve_metrics(spec: str, *, stored: list[str] | None = None) -> list[str]`: resolves `"core"`, `"stored"`, `"all"`, or comma-separated combinations.
+- `fetch_metric_range(client, metric, start_date, end_date, *, chunk_days=30) -> dict[date, Any] | None`: range-batches `body_battery` into ≤30-day slices and returns per-day `[item]` payloads (or `None` to trigger per-day fallback).
+
+### Module `garminpy/sync.py` & `garminpy/cli_sync.py`
+- `plan_sync(data_dir, *, metrics, today=None, ...) -> SyncPlan`: computes per-metric and activity high-water marks, respecting `lookback_days` (default 2) and `max_gap_days` (default 30).
+- `run_sync(client, plan, data_dir, ...) -> SyncSummary`: executes range-batched metrics, per-day metrics, and activity list/details/splits through one shared `_FetchPool` and returns a structured delta (`new_activities`, `new_health_flags`, `daily_brief`).
+- CLI: `garminpy sync [--metrics core|stored|all] [--dry-run] [--ui] [-o PATH] [--ui-days 180] [--json]`.
+
+### Module `garminpy/daily.py`
+- Dataclasses: `ReadinessSignal`, `GuardrailStatus`, `CoachFreshness`, `DailyBrief`.
+- `compute_daily_brief(base=DEFAULT_DATA_DIR, *, today=None, ...) -> DailyBrief`: zero-token deterministic readiness traffic light, 110% long-run cap & spike check, Garmin ACWR, coach report staleness & refresh triggers.
+- `build_coach_context(base=DEFAULT_DATA_DIR, *, mode="auto", sport="all", days=14, today=None) -> dict`: single-call agent context combining `daily_brief`, `athlete_context`, `recent_notes`, `recent_checkins`, `active_macro_report`, `recent_activities`, and (in `macro` mode) longitudinal analytics.
+
+### Module `garminpy/coach.py` (Two-Tier Extensions)
+- Tier 1 check-ins (`<data-dir>/coach/checkins/<YYYY-MM-DD>.json`): `validate_checkin`, `prepare_checkin`, `save_checkin`, `load_checkin`, `load_checkins`.
+- Athlete context (`<data-dir>/coach/context.json`): `load_context`, `save_context`.
+- Subjective notes (`<data-dir>/coach/notes/<YYYY-MM-DD>.json`): `save_note`, `load_notes`.
+- Tier 2 macro reports accept optional `since_last_report` continuity block (`previous_version_id`, `summary`, `priority_adherence`, `dimension_shifts`).
+
+### Export Cache (`garminpy/export.py`)
+- Per-activity derived running/cycling time-series fields cached under `<data-dir>/.cache/export_v1/` keyed by `(cache_version, sport, ref_pace_s_per_km, details_sig, splits_sig)`.
+- Bundle (`schema_version: 1`) gains additive fields `daily_brief`, `coach_checkins`, `coach_notes`, `athlete_context`.
+- `build_dashboard_file` writes atomically via `store.atomic_write_text`.

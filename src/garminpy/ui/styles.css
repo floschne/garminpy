@@ -133,3 +133,24 @@ select.sm,input[type=number].sm{background:var(--card);color:var(--fg);border:1p
 .bdelta.neg{color:var(--c7);background:color-mix(in srgb,var(--c7) 16%,transparent)}
 .bgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
 .bmini{background:var(--pill);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.brief-bar{border-left:4px solid var(--c1)}
+.brief-bar.rd-green{border-left-color:var(--c3)}
+.brief-bar.rd-yellow{border-left-color:var(--c7)}
+.brief-bar.rd-red{border-left-color:var(--c5)}
+.rd-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+.rd-pill.rd-green{background:color-mix(in srgb,var(--c3) 16%,transparent);color:var(--c3)}
+.rd-pill.rd-yellow{background:color-mix(in srgb,var(--c7) 18%,transparent);color:var(--c7)}
+.rd-pill.rd-red{background:color-mix(in srgb,var(--c5) 16%,transparent);color:var(--c5)}
+.rd-pill.rd-unknown,.rd-pill.rd-info{background:color-mix(in srgb,var(--c1) 14%,transparent);color:var(--c1)}
+.stale-banner{background:color-mix(in srgb,var(--c7) 11%,var(--card));border:1px solid color-mix(in srgb,var(--c7) 42%,var(--line));border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.adh{display:inline-flex;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;margin-right:6px}
+.adh-met{background:color-mix(in srgb,var(--c3) 16%,transparent);color:var(--c3)}
+.adh-partial{background:color-mix(in srgb,var(--c7) 18%,transparent);color:var(--c7)}
+.adh-missed{background:color-mix(in srgb,var(--c5) 16%,transparent);color:var(--c5)}
+.adh-na{background:var(--pill);color:var(--mute)}
+.debrief-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.debrief-item{background:var(--pill);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px}
+.debrief-item.click{cursor:pointer}
+.debrief-item.click:hover{border-color:color-mix(in srgb,var(--c1) 50%,var(--line))}
+.shift-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0;border-bottom:1px solid var(--line);font-size:13px}
+.shift-row:last-child{border-bottom:0}
