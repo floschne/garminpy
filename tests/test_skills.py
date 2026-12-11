@@ -27,11 +27,15 @@ def test_canonical_skill_has_frontmatter_and_references():
     assert "description:" in text
     assert (CANONICAL / "references" / "sports_science.md").is_file()
     assert (CANONICAL / "references" / "report_schema.md").is_file()
+    assert (CANONICAL / "references" / "checkin_schema.md").is_file()
     assert (CANONICAL / "references" / "glossary.json").is_file()
     assert (CANONICAL / "references" / "benchmarks.json").is_file()
     assert "--force" in text
     assert "glossary.json" in text
     assert "benchmarks.json" in text
+    assert "garminpy sync" in text
+    assert "coach context" in text
+    assert "coach checkin" in text
 
 
 def test_skill_glossary_matches_ui_package_and_is_offline():

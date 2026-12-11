@@ -282,3 +282,36 @@ if (last.date !== "2026-03-30") throw new Error("Timeline must include exact end
     f.write_text(harness)
     r = subprocess.run(["node", str(f)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node missing")
+def test_js_syntax_valid_with_two_tier_coaching_bundle(tmp_path, bundle):
+    rich = dict(bundle)
+    rich["daily_brief"] = {
+        "as_of": "2026-03-10",
+        "readiness": {"status": "green", "headline": "Ready — HRV 68 ms", "hrv_ms": 68, "rhr_bpm": 49, "active_flags": []},
+        "guardrails": {"long_run_cap_km": 16.5, "longest_run_30d_km": 15.0, "sessions_7d": 4, "hours_7d": 4.2},
+        "coach_freshness": [{"sport": "all", "days_behind": 15, "new_activities_since": 7, "refresh_recommended": True, "refresh_reasons": ["15 days since last macro review"]}],
+        "recommended_coach_mode": "macro",
+    }
+    rich["coach_checkins"] = [
+        {
+            "date": "2026-03-10",
+            "readiness": "green",
+            "headline": "Good to go",
+            "summary": "HRV solid.",
+            "today_action": "Easy 45 min.",
+            "session_debriefs": [{"activity_id": "1", "title": "Easy Run", "verdict": "good", "summary": "Controlled HR.", "takeaway": "Nice execution."}],
+        }
+    ]
+    rich["coach_notes"] = [{"date": "2026-03-10", "text": "Felt smooth", "rpe": 5, "activity_id": "1"}]
+    rich["athlete_context"] = {"goals": [{"name": "Half Marathon", "target_date": "2026-10-15"}], "watchpoints": ["Left calf"]}
+
+    html = build_dashboard(rich)
+    assert "http://" not in html and "https://" not in html
+    assert embedded(html)["daily_brief"]["recommended_coach_mode"] == "macro"
+    js = [t for a, t in parse(html).scripts if not a.get("type")][0]
+    js_file = tmp_path / "dash_check.js"
+    js_file.write_text(js)
+    r = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
