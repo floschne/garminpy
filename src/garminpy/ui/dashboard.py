@@ -6,6 +6,8 @@ import json
 from importlib import resources
 from pathlib import Path
 
+from garminpy.store import atomic_write_text
+
 _DATA_MARK = "/*__GARMINPY_BUNDLE__*/"
 _CSS_MARK = "/*__GARMINPY_CSS__*/"
 _GLOSSARY_MARK = "/*__GARMINPY_GLOSSARY__*/"
@@ -59,6 +61,5 @@ def build_dashboard_file(bundle: dict, out_path, *, force: bool = False) -> Path
             f"Dashboard file already exists at {out}. "
             "Ask the user for confirmation before overwriting, or pass force=True / --force."
         )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(build_dashboard(bundle), encoding="utf-8")
+    atomic_write_text(out, build_dashboard(bundle))
     return out

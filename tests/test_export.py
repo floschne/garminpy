@@ -78,3 +78,42 @@ def test_export_bundle_multi_sport(tmp_path):
     b_cyc = export_bundle(tmp_path, activity_type="cycling", from_date=date(2026, 1, 1), to_date=date(2026, 1, 31))
     assert [a["id"] for a in b_cyc["activities"]] == ["2"]
     assert b_cyc["runs"] == []
+
+
+def test_export_cache_hit_and_invalidation(tmp_path, monkeypatch):
+    from garminpy import export as export_mod
+    from garminpy.store import list_metrics
+
+    write_activity(tmp_path, "1", duration_s=3000, date="2026-01-10 08:00:00")
+
+    calls = 0
+    orig_run_report = export_mod.run_report
+
+    def counted_run_report(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_run_report(*args, **kwargs)
+
+    monkeypatch.setattr(export_mod, "run_report", counted_run_report)
+
+    b1 = export_bundle(tmp_path, from_date=date(2026, 1, 1), to_date=date(2026, 1, 31))
+    assert calls == 1
+    assert (tmp_path / ".cache" / "export_v1").is_dir()
+    # .cache must never show up in stored metrics
+    assert list_metrics(tmp_path) == []
+
+    # Second call hits cache -> zero calls to run_report
+    b2 = export_bundle(tmp_path, from_date=date(2026, 1, 1), to_date=date(2026, 1, 31))
+    assert calls == 1
+    assert b2["runs"][0]["hr_at_ref_bpm"] == b1["runs"][0]["hr_at_ref_bpm"]
+    assert b2["runs"][0]["splits"] == b1["runs"][0]["splits"]
+
+    # Changing ref_pace invalidates cache
+    export_bundle(tmp_path, from_date=date(2026, 1, 1), to_date=date(2026, 1, 31), ref_pace_s_per_km=320)
+    assert calls == 2
+
+    # Modifying details.json invalidates cache
+    det = tmp_path / "activities" / "running" / "1" / "details.json"
+    det.write_text(det.read_text() + " ")
+    export_bundle(tmp_path, from_date=date(2026, 1, 1), to_date=date(2026, 1, 31), ref_pace_s_per_km=320)
+    assert calls == 3

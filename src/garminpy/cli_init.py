@@ -11,7 +11,7 @@ import click
 from garminpy.cli_common import DATE, confirm_overwrite, data_dir_of, token_dir_of
 from garminpy.cli_fetch import DEFAULT_DELAY, DEFAULT_RETRIES, DEFAULT_WORKERS, cached_metric
 from garminpy.coach import list_reports
-from garminpy.metrics import list_available
+from garminpy.metrics import resolve_metrics
 from garminpy.store import MISSING
 
 DEFAULT_INIT_DAYS = 30
@@ -22,16 +22,10 @@ def _is_interactive(yes: bool) -> bool:
 
 
 def _parse_metrics(raw: str) -> list[str]:
-    avail = list_available()
-    if raw.strip().lower() == "all":
-        return avail
-    chosen = [m.strip() for m in raw.split(",") if m.strip()]
-    unknown = [m for m in chosen if m not in avail]
-    if unknown:
-        raise click.ClickException(
-            f"Unknown metric(s): {', '.join(unknown)}. Valid: all or {', '.join(avail)}"
-        )
-    return chosen
+    try:
+        return resolve_metrics(raw)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
 
 
 def _count_metric_requests(
@@ -94,7 +88,7 @@ def register(root: click.Group) -> None:
     @click.option("--to", "-t", "to_date", type=DATE, default=None,
                   help="End date for backfill (default: today).")
     @click.option("--metrics", default="all", show_default=True,
-                  help="Daily metrics to fetch: 'all' or comma-separated list.")
+                  help="Daily metrics to fetch: 'all', 'core', or comma-separated list.")
     @click.option("--type", "-T", "activity_type", default="all", show_default=True,
                   help="Activity type(s) to fetch: 'all' or sport name.")
     @click.option("--workers", "-w", type=click.IntRange(1, 16), default=DEFAULT_WORKERS, show_default=True,

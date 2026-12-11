@@ -7,7 +7,8 @@ from pathlib import Path
 import click
 
 from garminpy import (
-    cli_analyse, cli_auth, cli_coach, cli_data, cli_fetch, cli_health, cli_init, cli_models, cli_plan, cli_runs, cli_ui,
+    cli_analyse, cli_auth, cli_coach, cli_data, cli_fetch, cli_health, cli_init, cli_models, cli_plan, cli_runs,
+    cli_sync, cli_ui,
 )
 from garminpy.client import DEFAULT_TOKEN_DIR
 from garminpy.store import DEFAULT_DATA_DIR
@@ -45,6 +46,7 @@ cli_runs.register(analyse)
 cli_coach.register(cli)
 cli_ui.register(cli)
 cli_init.register(cli)
+cli_sync.register(cli)
 
 
 def main() -> None:
