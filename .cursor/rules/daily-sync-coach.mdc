@@ -1,0 +1,7 @@
+---
+description: Efficiently sync the latest Garmin Connect data with garminpy, run a Tier 1 daily coaching check-in (and Tier 2 macro refresh only when triggered), and atomically rebuild the offline dashboard. Use when the user asks to pull/sync latest data and get a coaching update or post-workout debrief.
+globs:
+alwaysApply: false
+---
+
+Follow the full `daily-sync-coach` skill runbook in `.agents/skills/daily-sync-coach/SKILL.md`, using the shared evidence base and schemas in `.agents/skills/sports-coach/references/`.
