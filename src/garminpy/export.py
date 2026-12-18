@@ -12,16 +12,70 @@ from pathlib import Path
 from garminpy.activities import (
     Activity, load_activities, sport_label, sport_metric_mode,
 )
-from garminpy.coach import load_all_report_versions, load_all_reports
+from garminpy.coach import (
+    load_all_report_versions,
+    load_checkins,
+    load_context,
+    load_notes,
+)
 from garminpy.compare import run_report
+from garminpy.daily import compute_daily_brief
 from garminpy.health import daily_health
 from garminpy.stats import weekly
-from garminpy.store import DEFAULT_DATA_DIR
+from garminpy.store import DEFAULT_DATA_DIR, atomic_write_json, read_json
 
 SCHEMA_VERSION = 1
+EXPORT_CACHE_VERSION = 1
 # Interval sessions leave only a few in-band samples (warm-up, recovery jogs), whose HR is
 # inflated by the preceding reps; require ~10 min of steady running for hr_at_ref.
 MIN_STEADY_SAMPLES = 300
+
+
+def _file_sig(path: Path) -> list[int] | None:
+    try:
+        st = path.stat()
+        return [int(st.st_mtime_ns), int(st.st_size)]
+    except OSError:
+        return None
+
+
+def _export_cache_path(base: Path, store_dir: str, aid: str) -> Path:
+    safe_dir = store_dir.replace("/", "_")
+    return Path(base) / ".cache" / f"export_v{EXPORT_CACHE_VERSION}" / f"{safe_dir}_{aid}.json"
+
+
+def _load_cached_derived(
+    base: Path,
+    store_dir: str,
+    aid: str,
+    *,
+    sport: str,
+    ref_pace_s_per_km: float | None,
+    details_sig: list[int] | None,
+    splits_sig: list[int] | None,
+) -> dict | None:
+    p = _export_cache_path(base, store_dir, aid)
+    if not p.exists():
+        return None
+    cached = read_json(p, default=None, warn=False)
+    if not isinstance(cached, dict):
+        return None
+    if cached.get("cache_version") != EXPORT_CACHE_VERSION:
+        return None
+    if cached.get("sport") != sport:
+        return None
+    if cached.get("details_sig") != details_sig or cached.get("splits_sig") != splits_sig:
+        return None
+    if sport == "running" and cached.get("ref_pace_s_per_km") != ref_pace_s_per_km:
+        return None
+    return cached
+
+
+def _save_cached_derived(base: Path, store_dir: str, aid: str, payload: dict) -> None:
+    try:
+        atomic_write_json(_export_cache_path(base, store_dir, aid), payload)
+    except OSError:
+        pass
 
 
 def _r(x, nd=1):
@@ -100,13 +154,14 @@ def _lap_splits(a: Activity) -> list[dict]:
 def export_bundle(base: Path = DEFAULT_DATA_DIR, *, activity_type: str = "all",
                   from_date: date | None = None, to_date: date | None = None,
                   ref_pace_s_per_km: float = 350, today: date | None = None,
-                  **steady_kwargs) -> dict:
+                  use_cache: bool = True, **steady_kwargs) -> dict:
     """Collect activities across selected sports, weekly volume and overnight health
     into one JSON-serialisable dict for ``ui.build_dashboard``."""
     today = today or date.today()
     to_date = to_date or today
     from_date = from_date or (to_date - timedelta(days=180))
     acts = load_activities(activity_type, base, from_date, to_date)
+    can_cache = bool(use_cache and not steady_kwargs)
 
     activities = []
     sport_counts: Counter[str] = Counter()
@@ -116,36 +171,6 @@ def export_bundle(base: Path = DEFAULT_DATA_DIR, *, activity_type: str = "all",
         sport = a.sport
         sport_counts[sport] += 1
         subtypes[sport][a.activity_type] += 1
-
-        rep = None
-        if sport == "running":
-            store_dir = a.store_type or "running"
-            try:
-                rep = run_report(a.id, store_dir, base, ref_pace_s_per_km=ref_pace_s_per_km, **steady_kwargs)
-            except FileNotFoundError:
-                rep = None
-            except Exception as e:  # one malformed activity must not kill the export
-                print(f"warning: skipping details of {a.id}: {e}", file=sys.stderr)
-                rep = None
-
-        if rep and rep.splits:
-            splits_out = [
-                {
-                    "index": s.index,
-                    "distance_km": _r((s.end_m - s.start_m) / 1000, 2),
-                    "gap_pace_s_per_km": _r(s.gap_pace_s_per_km),
-                    "speed_kmh": _r(3600 / s.gap_pace_s_per_km, 1) if s.gap_pace_s_per_km else None,
-                    "hr_bpm": _r(s.hr_bpm),
-                    "power_w": _r(s.power_w, 0),
-                    "cadence_spm": _r(s.cadence_spm, 0),
-                    "gct_ms": _r(s.gct_ms, 0),
-                    "stride_cm": _r(s.stride_cm),
-                    "elevation_gain_m": _r(s.elevation_delta_m, 0),
-                }
-                for s in rep.splits
-            ]
-        else:
-            splits_out = _lap_splits(a)
 
         dist_km = a.distance_km
         raw = a.raw or {}
@@ -162,9 +187,107 @@ def export_bundle(base: Path = DEFAULT_DATA_DIR, *, activity_type: str = "all",
         p_zones = [_r(_num(raw.get(f"powerTimeInZone_{z}")), 0) or 0 for z in range(1, 8)]
         hr_zones = [_r(a.hr_zones_seconds.get(z), 0) or 0 for z in range(1, 6)]
 
-        decoup = _r(rep.decoupling_pct) if rep else None
-        if decoup is None and sport == "cycling" and avg_p and avg_hr and (a.duration_s or 0) >= 1800:
-            decoup = _cycling_decoupling(a.id, a.store_type or "cycling", base)
+        hr_at_ref_bpm: float | None = None
+        decoup: float | None = None
+        splits_out: list[dict] | None = None
+
+        if sport == "running":
+            store_dir = a.store_type or "running"
+            act_dir = Path(base) / "activities" / store_dir / str(a.id)
+            d_sig = _file_sig(act_dir / "details.json")
+            s_sig = _file_sig(act_dir / "splits.json")
+            cached = (
+                _load_cached_derived(
+                    base, store_dir, a.id, sport="running",
+                    ref_pace_s_per_km=ref_pace_s_per_km, details_sig=d_sig, splits_sig=s_sig,
+                )
+                if can_cache
+                else None
+            )
+            if cached is not None:
+                hr_at_ref_bpm = cached.get("hr_at_ref_bpm")
+                decoup = cached.get("decoupling_pct")
+                splits_out = cached.get("splits")
+            else:
+                rep = None
+                try:
+                    rep = run_report(a.id, store_dir, base, ref_pace_s_per_km=ref_pace_s_per_km, **steady_kwargs)
+                except FileNotFoundError:
+                    rep = None
+                except Exception as e:  # one malformed activity must not kill the export
+                    print(f"warning: skipping details of {a.id}: {e}", file=sys.stderr)
+                    rep = None
+
+                if rep and rep.splits:
+                    splits_out = [
+                        {
+                            "index": s.index,
+                            "distance_km": _r((s.end_m - s.start_m) / 1000, 2),
+                            "gap_pace_s_per_km": _r(s.gap_pace_s_per_km),
+                            "speed_kmh": _r(3600 / s.gap_pace_s_per_km, 1) if s.gap_pace_s_per_km else None,
+                            "hr_bpm": _r(s.hr_bpm),
+                            "power_w": _r(s.power_w, 0),
+                            "cadence_spm": _r(s.cadence_spm, 0),
+                            "gct_ms": _r(s.gct_ms, 0),
+                            "stride_cm": _r(s.stride_cm),
+                            "elevation_gain_m": _r(s.elevation_delta_m, 0),
+                        }
+                        for s in rep.splits
+                    ]
+                else:
+                    splits_out = _lap_splits(a)
+                hr_at_ref_bpm = (
+                    _r(rep.steady.hr_at_ref_bpm)
+                    if rep and rep.steady and rep.steady.n_samples >= MIN_STEADY_SAMPLES
+                    else None
+                )
+                decoup = _r(rep.decoupling_pct) if rep else None
+                if can_cache and d_sig is not None:
+                    _save_cached_derived(
+                        base, store_dir, a.id,
+                        {
+                            "cache_version": EXPORT_CACHE_VERSION,
+                            "sport": "running",
+                            "ref_pace_s_per_km": ref_pace_s_per_km,
+                            "details_sig": d_sig,
+                            "splits_sig": s_sig,
+                            "hr_at_ref_bpm": hr_at_ref_bpm,
+                            "decoupling_pct": decoup,
+                            "splits": splits_out,
+                        },
+                    )
+        else:
+            splits_out = _lap_splits(a)
+            if sport == "cycling" and avg_p and avg_hr and (a.duration_s or 0) >= 1800:
+                store_dir = a.store_type or "cycling"
+                act_dir = Path(base) / "activities" / store_dir / str(a.id)
+                d_sig = _file_sig(act_dir / "details.json")
+                cached = (
+                    _load_cached_derived(
+                        base, store_dir, a.id, sport="cycling",
+                        ref_pace_s_per_km=None, details_sig=d_sig, splits_sig=None,
+                    )
+                    if can_cache
+                    else None
+                )
+                if cached is not None:
+                    decoup = cached.get("decoupling_pct")
+                else:
+                    decoup = _cycling_decoupling(a.id, store_dir, base)
+                    if can_cache and d_sig is not None:
+                        _save_cached_derived(
+                            base, store_dir, a.id,
+                            {
+                                "cache_version": EXPORT_CACHE_VERSION,
+                                "sport": "cycling",
+                                "details_sig": d_sig,
+                                "splits_sig": None,
+                                "decoupling_pct": decoup,
+                            },
+                        )
+
+        if splits_out is None:
+            splits_out = _lap_splits(a)
 
         activities.append({
             "id": a.id,
@@ -214,8 +337,7 @@ def export_bundle(base: Path = DEFAULT_DATA_DIR, *, activity_type: str = "all",
             "temp_max_c": _r(_num(raw.get("maxTemperature")), 0),
             "hr_zones_s": hr_zones if sum(hr_zones) > 0 else None,
             "power_zones_s": p_zones if sum(p_zones) > 0 else None,
-            "hr_at_ref_bpm": (_r(rep.steady.hr_at_ref_bpm)
-                              if rep and rep.steady and rep.steady.n_samples >= MIN_STEADY_SAMPLES else None),
+            "hr_at_ref_bpm": hr_at_ref_bpm,
             "decoupling_pct": decoup,
             "splits": splits_out,
         })
@@ -238,6 +360,10 @@ def export_bundle(base: Path = DEFAULT_DATA_DIR, *, activity_type: str = "all",
 
     coach_history = load_all_report_versions(base)
     coach_reports = {k: v[0] for k, v in coach_history.items() if v}
+    daily_brief = asdict(compute_daily_brief(base, today=to_date))
+    coach_checkins = load_checkins(base, days=30, today=to_date)
+    coach_notes = load_notes(base, days=30, today=to_date)
+    athlete_context = load_context(base)
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -251,4 +377,8 @@ def export_bundle(base: Path = DEFAULT_DATA_DIR, *, activity_type: str = "all",
         "health": [asdict(d) for d in daily_health(base, from_date, to_date)],
         "coach_reports": coach_reports,
         "coach_history": coach_history,
+        "daily_brief": daily_brief,
+        "coach_checkins": coach_checkins,
+        "coach_notes": coach_notes,
+        "athlete_context": athlete_context,
     }

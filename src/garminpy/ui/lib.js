@@ -29,6 +29,26 @@ var coachHistory=(function(){
   return out;
 })();
 var coachVerMap={};
+var dailyBrief=(B.daily_brief&&typeof B.daily_brief==="object")?B.daily_brief:null;
+var coachCheckins=Array.isArray(B.coach_checkins)?B.coach_checkins:[];
+var coachNotes=Array.isArray(B.coach_notes)?B.coach_notes:[];
+var athleteContext=(B.athlete_context&&typeof B.athlete_context==="object")?B.athlete_context:null;
+var selCheckinDate=coachCheckins.length?String(coachCheckins[0].date||""):"";
+var debriefByActId={};
+coachCheckins.forEach(function(ck){
+  (Array.isArray(ck.session_debriefs)?ck.session_debriefs:[]).forEach(function(d){
+    if(d&&d.activity_id!=null&&!debriefByActId[String(d.activity_id)]){
+      debriefByActId[String(d.activity_id)]={debrief:d,date:ck.date,model:ck.model,harness:ck.harness};
+    }
+  });
+});
+var noteByActId={};
+var notesByDate={};
+coachNotes.forEach(function(n){
+  if(!n)return;
+  if(n.activity_id!=null&&!noteByActId[String(n.activity_id)])noteByActId[String(n.activity_id)]=n;
+  if(n.date){(notesByDate[n.date]=notesByDate[n.date]||[]).push(n);}
+});
 var REF=typeof B.ref_pace_s_per_km==="number"?B.ref_pace_s_per_km:null;
 
 var SPORT_COLORS=["c1","c2","c3","c4","c6","c7","c5","c8","c9","c10","c11","c12","c13","c14"];

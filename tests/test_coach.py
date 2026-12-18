@@ -227,3 +227,111 @@ def test_validate_optional_glossary_and_builtin_glossary():
     assert any("glossary[0].term" in e for e in errs)
     assert any("glossary[0].aliases" in e for e in errs)
     assert any("must define at least one" in e for e in errs)
+
+
+def test_macro_report_since_last_report_and_reserved_keys():
+    rep = _sample_report("all")
+    rep["since_last_report"] = {
+        "previous_version_id": "2026-01-01_080000_gemini-4",
+        "previous_period_to": "2026-01-01",
+        "days_elapsed": 14,
+        "new_activities": 8,
+        "summary": "Aerobic efficiency improved while HRV stabilized.",
+        "priority_adherence": [{"priority": "Keep easy runs easy", "status": "met", "note": "7/8 in Z2"}],
+        "dimension_shifts": [{"id": "recovery_autonomic", "from_status": "caution", "to_status": "good"}],
+    }
+    assert validate_report(rep) == []
+
+    bad = _sample_report("all")
+    bad["since_last_report"] = {
+        "summary": "",
+        "priority_adherence": [{"priority": "x", "status": "bogus"}],
+        "dimension_shifts": [{"id": "fitness_aerobic", "from_status": "bad", "to_status": "good"}],
+    }
+    errs = validate_report(bad)
+    assert any("since_last_report.summary" in e for e in errs)
+    assert any("priority_adherence[0].status" in e for e in errs)
+    assert any("from_status" in e for e in errs)
+
+
+def test_coach_checkin_note_profile_and_context_cli(tmp_path):
+    runner = CliRunner()
+    ck_file = tmp_path / "ck.json"
+    ck_payload = {
+        "date": "2026-03-10",
+        "readiness": "green",
+        "headline": "Fresh and ready for aerobic volume",
+        "summary": "Overnight HRV 68 ms (+4% vs 28d) and RHR 49 bpm.",
+        "today_action": "Run 50 min easy in Z2.",
+        "priority_alignment": "On track for 80% easy target.",
+        "session_debriefs": [
+            {
+                "activity_id": "101",
+                "sport": "running",
+                "title": "Morning Easy 10k",
+                "verdict": "good",
+                "summary": "Low decoupling (2.1%) and controlled HR.",
+                "takeaway": "Good aerobic stimulus; ready for strides tomorrow.",
+            }
+        ],
+        "levels": {
+            "beginner": {"summary": "You slept well and recovered nicely.", "today_action": "Take an easy 50 min jog."},
+            "intermediate": {"summary": "HRV +4% vs 28d, RHR steady.", "today_action": "50 min Zone 2 run."},
+            "expert": {"summary": "Autonomic markers within SWC.", "today_action": "50 min below LT1."},
+        },
+    }
+    ck_file.write_text(json.dumps(ck_payload))
+
+    r1 = runner.invoke(
+        cli,
+        ["--data-dir", str(tmp_path), "coach", "checkin", "save", "--in", str(ck_file), "--model", "Gemini 4", "--harness", "Antigravity"],
+    )
+    assert r1.exit_code == 0, r1.output
+
+    # Overwrite guard for same date without --force
+    r2 = runner.invoke(
+        cli, ["--data-dir", str(tmp_path), "coach", "checkin", "save", "--in", str(ck_file)]
+    )
+    assert r2.exit_code != 0 and "--force" in r2.output
+
+    r3 = runner.invoke(
+        cli, ["--data-dir", str(tmp_path), "coach", "checkin", "save", "--in", str(ck_file), "--force"]
+    )
+    assert r3.exit_code == 0, r3.output
+
+    r_show = runner.invoke(
+        cli, ["--data-dir", str(tmp_path), "coach", "checkin", "show", "latest", "--level", "beginner"]
+    )
+    assert r_show.exit_code == 0 and "You slept well" in r_show.output
+
+    # Subjective note & profile
+    rn = runner.invoke(
+        cli,
+        ["--data-dir", str(tmp_path), "coach", "note", "Slight calf tightness", "--date", "2026-03-10",
+         "--rpe", "6", "--soreness", "2", "--tag", "niggle", "--activity", "101"],
+    )
+    assert rn.exit_code == 0, rn.output
+    rns = runner.invoke(cli, ["--data-dir", str(tmp_path), "coach", "notes", "--days", "365", "--json"])
+    assert rns.exit_code == 0 and len(json.loads(rns.stdout)["data"]) == 1
+
+    rp = runner.invoke(
+        cli,
+        ["--data-dir", str(tmp_path), "coach", "profile", "set", "--goal", "Half Marathon",
+         "--race-date", "2026-10-15", "--watchpoint", "Left Achilles", "--level", "intermediate"],
+    )
+    assert rp.exit_code == 0, rp.output
+    rps = runner.invoke(cli, ["--data-dir", str(tmp_path), "coach", "profile", "show", "--json"])
+    assert rps.exit_code == 0
+    prof = json.loads(rps.stdout)["data"]
+    assert prof["goals"][0]["name"] == "Half Marathon"
+    assert prof["watchpoints"] == ["Left Achilles"]
+
+    # Checkins/notes/context never pollute macro report versions
+    assert load_all_report_versions(tmp_path) == {}
+
+    # coach context CLI works cleanly
+    rc = runner.invoke(cli, ["--data-dir", str(tmp_path), "coach", "context", "--json"])
+    assert rc.exit_code == 0, rc.output
+    ctx_doc = json.loads(rc.stdout)["data"]
+    assert ctx_doc["athlete_context"]["goals"][0]["name"] == "Half Marathon"
+    assert "daily_brief" in ctx_doc

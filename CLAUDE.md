@@ -61,8 +61,15 @@ uv run garminpy analyse critical-speed [--by week]    # Critical Speed + D' from
 uv run garminpy analyse recovery --days 30            # HRV/RHR trend; takes --from/--to/--days/--json (no --type)
 uv run garminpy health daily|flags [--from D --to D] [--json]   # overnight health table / anomaly flags
 uv run garminpy ui build [-o garminpy-dashboard.html] [--type all] [--from D] [--open] [--force]   # offline multi-sport HTML dashboard (refuses overwrite without confirm/--force; never commit)
-uv run garminpy init [--from D] [--to D] [--metrics all] [--type all] [--yes] [--force] [--open]     # interactive-by-default setup: auth, fetch, activities, coach prep, dashboard
-uv run garminpy coach save <all|sport> --in <report.json> [--model M] [--harness H] [--force]        # store versioned multi-level coaching report (<sport>/<ts>_<model>.json)
+uv run garminpy sync [--ui] [-o PATH] [--dry-run] [--metrics core|stored|all] [--json]  # fast incremental day-to-day catch-up + daily brief + optional atomic dashboard refresh
+uv run garminpy init [--from D] [--to D] [--metrics all] [--type all] [--yes] [--force] [--open]     # interactive-by-default initial backfill: auth, fetch, activities, coach prep, dashboard
+uv run garminpy coach context [--mode auto|daily|macro] [--sport all] [--days 14] [--json]           # single-call coaching context (readiness, guardrails, notes, checkins, macro digest)
+uv run garminpy coach checkin save --in <checkin.json> [--date D] [--model M] [--harness H] [--force]
+uv run garminpy coach checkin list|show [YYYY-MM-DD|latest] [--json]
+uv run garminpy coach note "text" [--rpe 1-10] [--soreness 1-5] [--energy 1-5] [--tag T] [--activity ID]
+uv run garminpy coach notes [--days 14] [--json]
+uv run garminpy coach profile show|set [--goal G] [--race-date D] [--constraint C] [--watchpoint W]
+uv run garminpy coach save <all|sport> --in <report.json> [--model M] [--harness H] [--force]        # store versioned multi-level macro coaching report (<sport>/<ts>_<model>.json)
 uv run garminpy coach list [--latest-only] [--json]
 uv run garminpy coach show <sport> [--version ID] [--level beginner|intermediate|expert] [--json]
 ```
@@ -97,10 +104,10 @@ uv run garminpy plan evidence [--json]                          # cited evidence
 src/garminpy/
   cli.py            root group (--data-dir, --token-dir) + wiring
   cli_common.py     date ParamType, shared options, JSON envelope (emit), loaders, confirm_overwrite
-  cli_auth.py cli_fetch.py cli_data.py cli_init.py cli_coach.py cli_analyse.py cli_models.py cli_plan.py
+  cli_auth.py cli_fetch.py cli_data.py cli_init.py cli_sync.py cli_coach.py cli_analyse.py cli_models.py cli_plan.py
   cli_runs.py       analyse run/compare/trend      cli_health.py   health group
   stats.py          list/summary/weekly/progress/zones/splits aggregation (dataclasses)
-  client.py metrics.py store.py coach.py  Garmin client, metric registry, atomic store, versioned coach store
+  client.py metrics.py store.py sync.py daily.py coach.py  Garmin client, metric presets/batching, store, sync engine, zero-token daily brief, two-tier coach store
   activities.py timeseries.py compare.py intervals.py health.py export.py cli_ui.py
   ui/               modular offline UI assets (template.html, styles.css, lib.js, views.js, glossary.json, benchmarks.json, dashboard.py)
   tendon.py load.py windows.py efficiency.py durability.py criticalspeed.py recovery.py planner.py
@@ -113,7 +120,11 @@ src/garminpy/
   <metric>/<YYYY-MM-DD>.json                daily health metrics
   activities/<type>/list.json               activity index (merged by activityId)
   activities/<type>/<id>/{summary,details,splits}.json
-  coach/<sport>/<version_id>.json           versioned AI coaching reports (legacy coach/<sport>.json also read)
+  coach/context.json                        athlete profile (goals, constraints, watchpoints)
+  coach/notes/<YYYY-MM-DD>.json             subjective athlete notes (RPE, soreness, tags)
+  coach/checkins/<YYYY-MM-DD>.json          Tier 1 daily check-ins & session debriefs
+  coach/<sport>/<version_id>.json           Tier 2 versioned macro coaching reports (legacy coach/<sport>.json also read)
+  .cache/export_v1/<type>_<id>.json         mtime-keyed derived export cache (auto-invalidated, ignored by data metrics)
 ```
 
 Corrupt or empty JSON files produce a warning on stderr and are treated as missing.

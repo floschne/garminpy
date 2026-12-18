@@ -84,6 +84,23 @@ class _AbortError(Exception):
     """Internal signal to stop all workers cleanly on unrecoverable auth/rate-limit errors."""
 
 
+def merge_activity_bucket(data_dir: Path, bucket: str, bucket_acts: list[dict]) -> tuple[Path, int]:
+    """Merge ``bucket_acts`` into ``<data_dir>/activities/<bucket>/list.json`` by activityId."""
+    bdir = Path(data_dir) / "activities" / bucket
+    list_path = bdir / "list.json"
+    existing = read_json(list_path)
+    merged: dict[str, dict] = {}
+    if isinstance(existing, list):
+        for item in existing:
+            if isinstance(item, dict) and item.get("activityId") is not None:
+                merged[str(item["activityId"])] = item
+    for act in bucket_acts:
+        merged[str(act["activityId"])] = act
+    ordered = sorted(merged.values(), key=lambda a: str(a.get("startTimeLocal", "")), reverse=True)
+    atomic_write_json(list_path, ordered)
+    return list_path, len(ordered)
+
+
 class _FetchPool:
     """Thread-safe Garmin request runner with jitter, retries, and shared 429 cooldown."""
 

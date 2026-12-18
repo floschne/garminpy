@@ -75,6 +75,28 @@ Pass this JSON to `uv run garminpy coach save <sport> --in <file.json>`.
       "topic": "Single-session mechanical spikes vs ACWR"
     }
   ],
+  "since_last_report": {
+    "previous_version_id": "2026-11-25_090000_claude-opus-4",
+    "previous_period_to": "2026-11-25",
+    "days_elapsed": 14,
+    "new_activities": 9,
+    "summary": "2-3 sentence progress delta summarizing key physiological shifts since the prior macro report.",
+    "priority_adherence": [
+      {
+        "priority": "Keep 80% of runs under 152 bpm",
+        "status": "met",
+        "note": "7 of 8 runs stayed strictly in Zone 1-2."
+      }
+    ],
+    "dimension_shifts": [
+      {
+        "id": "recovery_autonomic",
+        "from_status": "caution",
+        "to_status": "good",
+        "note": "7-day HRV stabilized +6 ms above prior dip."
+      }
+    ]
+  },
   "glossary": [
     {
       "id": "optional_custom_term",

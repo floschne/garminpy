@@ -11,9 +11,8 @@ from pathlib import Path
 
 DEFAULT_DATA_DIR = Path.home() / ".local/share/garminpy"
 
-# Names of daily-metric directories (kept in sync with metrics.DAILY_METRICS,
-# duplicated here so the store has no dependency on the Garmin client).
-_NON_METRIC_DIRS = {"activities", "coach"}
+# Names of non-metric directories under the store root.
+_NON_METRIC_DIRS = {"activities", "coach", ".cache"}
 
 
 def data_dir(base: Path = DEFAULT_DATA_DIR) -> Path:
